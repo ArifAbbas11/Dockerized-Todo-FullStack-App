@@ -192,7 +192,54 @@ The frontend will be available at `http://localhost:3000`
 
 ## 🚀 Deployment
 
-### Deploy Frontend to Vercel
+### Option 1: Kubernetes (Local or Cloud)
+
+Deploy the entire application stack to Kubernetes using Helm charts. This option provides:
+- **Container orchestration** with automatic scaling and recovery
+- **Service discovery** and load balancing
+- **Rolling updates** with zero downtime
+- **Resource management** and monitoring
+- **Production-ready** infrastructure
+
+**Quick Start (5 minutes):**
+
+```bash
+# 1. Start Minikube (local Kubernetes)
+minikube start --memory=3072 --cpus=4
+
+# 2. Build Docker images
+eval $(minikube docker-env)
+docker build -t todo-frontend:latest frontend/
+docker build -t todo-backend:latest backend/
+
+# 3. Create secrets
+kubectl create secret generic todo-app-secrets \
+  --from-literal=DATABASE_URL='postgresql://postgres:postgres@todo-app-postgres:5432/todo' \
+  --from-literal=JWT_SECRET='your-secret-min-32-chars' \
+  --from-literal=GROQ_API_KEY='your-groq-api-key'
+
+# 4. Deploy with Helm
+helm install todo-app charts/todo-app -f charts/todo-app/values-dev.yaml
+
+# 5. Access the application
+kubectl port-forward svc/todo-app-frontend 3000:3000
+kubectl port-forward svc/todo-app-backend 8000:8000
+```
+
+**📖 Complete Guide:** See [DEPLOYMENT.md](./DEPLOYMENT.md) for detailed instructions, troubleshooting, and production deployment.
+
+**📚 Management Commands:** See [KUBERNETES.md](./KUBERNETES.md) for all Kubernetes operations, scaling, monitoring, and debugging.
+
+**What's Included:**
+- ✅ Frontend (Next.js) deployment
+- ✅ Backend (FastAPI) deployment
+- ✅ PostgreSQL database (for local development)
+- ✅ Health checks and readiness probes
+- ✅ Resource limits and requests
+- ✅ Horizontal scaling support
+- ✅ Helm charts for easy management
+
+### Option 2: Deploy Frontend to Vercel
 
 1. **Push to GitHub** (already done ✅)
 
