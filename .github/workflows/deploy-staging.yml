@@ -1,0 +1,189 @@
+name: Deploy to Staging
+
+on:
+  workflow_call:
+    inputs:
+      image_tag:
+        description: 'Docker image tag to deploy'
+        required: true
+        type: string
+      version:
+        description: 'Semantic version'
+        required: true
+        type: string
+
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: 'Docker image tag to deploy'
+        required: true
+      version:
+        description: 'Semantic version'
+        required: true
+        default: 'v1.0.0'
+
+env:
+  HELM_CHART_PATH: ./charts/todo-app
+  HELM_VALUES_FILE: ./charts/todo-app/values-dev.yaml
+  NAMESPACE: staging
+  RELEASE_NAME: todo-app-staging
+
+jobs:
+  deploy:
+    name: Deploy to Staging
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: staging
+      url: http://todo-app-staging.local
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup kubectl
+        uses: azure/setup-kubectl@v3
+        with:
+          version: 'v1.28.0'
+
+      - name: Setup Helm
+        uses: azure/setup-helm@v3
+        with:
+          version: 'v3.13.0'
+
+      - name: Configure kubectl for staging cluster
+        run: |
+          mkdir -p $HOME/.kube
+          echo "${{ secrets.KUBECONFIG_STAGING }}" | base64 -d > $HOME/.kube/config
+          chmod 600 $HOME/.kube/config
+
+          # Verify connection
+          kubectl cluster-info
+          kubectl get nodes
+
+      - name: Create namespace if not exists
+        run: |
+          kubectl create namespace ${{ env.NAMESPACE }} --dry-run=client -o yaml | kubectl apply -f -
+
+      - name: Create/Update secrets
+        run: |
+          # Delete existing secret if it exists
+          kubectl delete secret todo-app-secrets -n ${{ env.NAMESPACE }} --ignore-not-found=true
+
+          # Create new secret
+          kubectl create secret generic todo-app-secrets \
+            -n ${{ env.NAMESPACE }} \
+            --from-literal=DATABASE_URL="${{ secrets.DATABASE_URL }}" \
+            --from-literal=JWT_SECRET="${{ secrets.JWT_SECRET }}" \
+            --from-literal=GROQ_API_KEY="${{ secrets.GROQ_API_KEY }}" \
+            --from-literal=BETTER_AUTH_SECRET="${{ secrets.BETTER_AUTH_SECRET }}"
+
+      - name: Update Helm dependencies
+        run: |
+          cd ${{ env.HELM_CHART_PATH }}
+          helm dependency update
+
+      - name: Deploy with Helm
+        run: |
+          helm upgrade --install ${{ env.RELEASE_NAME }} ${{ env.HELM_CHART_PATH }} \
+            --namespace ${{ env.NAMESPACE }} \
+            --create-namespace \
+            --values ${{ env.HELM_VALUES_FILE }} \
+            --set global.image.tag=${{ inputs.image_tag }} \
+            --set global.image.registry=${{ secrets.DOCKER_USERNAME }} \
+            --set global.version=${{ inputs.version }} \
+            --wait \
+            --timeout 10m \
+            --atomic \
+            --cleanup-on-fail
+
+      - name: Verify deployment
+        run: |
+          echo "Checking deployment status..."
+
+          # Wait for all pods to be ready
+          kubectl wait --for=condition=ready pod \
+            -l app.kubernetes.io/instance=${{ env.RELEASE_NAME }} \
+            -n ${{ env.NAMESPACE }} \
+            --timeout=300s
+
+          # Get pod status
+          echo "Pod Status:"
+          kubectl get pods -n ${{ env.NAMESPACE }} -l app.kubernetes.io/instance=${{ env.RELEASE_NAME }}
+
+          # Get service status
+          echo "Service Status:"
+          kubectl get svc -n ${{ env.NAMESPACE }} -l app.kubernetes.io/instance=${{ env.RELEASE_NAME }}
+
+      - name: Run smoke tests
+        run: |
+          echo "Running smoke tests..."
+
+          # Get frontend service endpoint
+          FRONTEND_SVC=$(kubectl get svc -n ${{ env.NAMESPACE }} -l app.kubernetes.io/name=frontend -o jsonpath='{.items[0].metadata.name}')
+
+          # Port-forward to test
+          kubectl port-forward -n ${{ env.NAMESPACE }} svc/$FRONTEND_SVC 3000:3000 &
+          PF_PID=$!
+          sleep 5
+
+          # Test health endpoint
+          HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:3000 || echo "000")
+
+          # Cleanup port-forward
+          kill $PF_PID || true
+
+          if [ "$HTTP_CODE" = "200" ] || [ "$HTTP_CODE" = "301" ] || [ "$HTTP_CODE" = "302" ]; then
+            echo "✅ Smoke test passed - Frontend is responding"
+          else
+            echo "❌ Smoke test failed - Frontend returned HTTP $HTTP_CODE"
+            exit 1
+          fi
+
+      - name: Check service health endpoints
+        run: |
+          echo "Checking service health endpoints..."
+
+          SERVICES=("chat-api" "task-service" "recurring-service" "notification-service" "audit-service" "websocket-service")
+
+          for SERVICE in "${SERVICES[@]}"; do
+            echo "Checking $SERVICE..."
+
+            POD=$(kubectl get pod -n ${{ env.NAMESPACE }} -l app.kubernetes.io/name=$SERVICE -o jsonpath='{.items[0].metadata.name}')
+
+            if [ -n "$POD" ]; then
+              HEALTH=$(kubectl exec -n ${{ env.NAMESPACE }} $POD -c $SERVICE -- curl -s http://localhost:8000/health || echo "failed")
+
+              if echo "$HEALTH" | grep -q "healthy\|ok\|status"; then
+                echo "✅ $SERVICE is healthy"
+              else
+                echo "⚠️  $SERVICE health check returned: $HEALTH"
+              fi
+            else
+              echo "⚠️  No pod found for $SERVICE"
+            fi
+          done
+
+      - name: Generate deployment summary
+        if: always()
+        run: |
+          echo "## Staging Deployment Summary" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "**Status:** ${{ job.status }}" >> $GITHUB_STEP_SUMMARY
+          echo "**Environment:** staging" >> $GITHUB_STEP_SUMMARY
+          echo "**Image Tag:** ${{ inputs.image_tag }}" >> $GITHUB_STEP_SUMMARY
+          echo "**Version:** ${{ inputs.version }}" >> $GITHUB_STEP_SUMMARY
+          echo "**Namespace:** ${{ env.NAMESPACE }}" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "### Deployed Services" >> $GITHUB_STEP_SUMMARY
+          kubectl get pods -n ${{ env.NAMESPACE }} -l app.kubernetes.io/instance=${{ env.RELEASE_NAME }} >> $GITHUB_STEP_SUMMARY || true
+
+      - name: Notify on failure
+        if: failure()
+        run: |
+          echo "❌ Staging deployment failed!"
+          echo "Check logs: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+
+          # Get recent events
+          echo "Recent events:"
+          kubectl get events -n ${{ env.NAMESPACE }} --sort-by='.lastTimestamp' | tail -20

@@ -1,0 +1,184 @@
+name: Build and Push Docker Images
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: 'Semantic version tag (e.g., v1.0.0)'
+        required: true
+        type: string
+    outputs:
+      image_tag:
+        description: 'Docker image tag (commit SHA)'
+        value: ${{ jobs.build.outputs.image_tag }}
+
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Semantic version tag (e.g., v1.0.0)'
+        required: true
+        default: 'v1.0.0'
+
+env:
+  DOCKER_BUILDKIT: 1
+  BUILDKIT_PROGRESS: plain
+
+jobs:
+  build:
+    name: Build and Push Images
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    outputs:
+      image_tag: ${{ steps.meta.outputs.image_tag }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        service:
+          - name: chat-api
+            context: ./services/chat-api
+            dockerfile: ./services/chat-api/Dockerfile
+            port: 8000
+          - name: task-service
+            context: ./services/task-service
+            dockerfile: ./services/task-service/Dockerfile
+            port: 8001
+          - name: recurring-service
+            context: ./services/recurring-service
+            dockerfile: ./services/recurring-service/Dockerfile
+            port: 8002
+          - name: notification-service
+            context: ./services/notification-service
+            dockerfile: ./services/notification-service/Dockerfile
+            port: 8003
+          - name: audit-service
+            context: ./services/audit-service
+            dockerfile: ./services/audit-service/Dockerfile
+            port: 8004
+          - name: websocket-service
+            context: ./services/websocket-service
+            dockerfile: ./services/websocket-service/Dockerfile
+            port: 8005
+          - name: frontend
+            context: ./frontend
+            dockerfile: ./frontend/Dockerfile
+            port: 3000
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+        with:
+          driver-opts: |
+            image=moby/buildkit:latest
+            network=host
+
+      - name: Generate image metadata
+        id: meta
+        run: |
+          # Generate short SHA for tagging
+          SHORT_SHA=$(git rev-parse --short HEAD)
+          echo "image_tag=${SHORT_SHA}" >> $GITHUB_OUTPUT
+          echo "version=${{ inputs.version }}" >> $GITHUB_OUTPUT
+          echo "build_date=$(date -u +'%Y-%m-%dT%H:%M:%SZ')" >> $GITHUB_OUTPUT
+
+      - name: Login to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_PASSWORD }}
+
+      - name: Login to Oracle Cloud Infrastructure Registry (OCIR)
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ secrets.OCIR_REGION }}.ocir.io
+          username: ${{ secrets.OCIR_USERNAME }}
+          password: ${{ secrets.OCIR_AUTH_TOKEN }}
+
+      - name: Build and push ${{ matrix.service.name }} to Docker Hub
+        uses: docker/build-push-action@v5
+        with:
+          context: ${{ matrix.service.context }}
+          file: ${{ matrix.service.dockerfile }}
+          push: true
+          tags: |
+            ${{ secrets.DOCKER_USERNAME }}/todo-${{ matrix.service.name }}:${{ steps.meta.outputs.image_tag }}
+            ${{ secrets.DOCKER_USERNAME }}/todo-${{ matrix.service.name }}:${{ inputs.version }}
+            ${{ secrets.DOCKER_USERNAME }}/todo-${{ matrix.service.name }}:latest
+          cache-from: type=registry,ref=${{ secrets.DOCKER_USERNAME }}/todo-${{ matrix.service.name }}:buildcache
+          cache-to: type=registry,ref=${{ secrets.DOCKER_USERNAME }}/todo-${{ matrix.service.name }}:buildcache,mode=max
+          build-args: |
+            BUILD_DATE=${{ steps.meta.outputs.build_date }}
+            VCS_REF=${{ steps.meta.outputs.image_tag }}
+            VERSION=${{ inputs.version }}
+          labels: |
+            org.opencontainers.image.created=${{ steps.meta.outputs.build_date }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ inputs.version }}
+            org.opencontainers.image.source=${{ github.repositoryUrl }}
+
+      - name: Build and push ${{ matrix.service.name }} to OCIR
+        uses: docker/build-push-action@v5
+        with:
+          context: ${{ matrix.service.context }}
+          file: ${{ matrix.service.dockerfile }}
+          push: true
+          tags: |
+            ${{ secrets.OCIR_REGION }}.ocir.io/${{ secrets.OCIR_TENANCY }}/${{ secrets.OCIR_REPO }}/todo-${{ matrix.service.name }}:${{ steps.meta.outputs.image_tag }}
+            ${{ secrets.OCIR_REGION }}.ocir.io/${{ secrets.OCIR_TENANCY }}/${{ secrets.OCIR_REPO }}/todo-${{ matrix.service.name }}:${{ inputs.version }}
+            ${{ secrets.OCIR_REGION }}.ocir.io/${{ secrets.OCIR_TENANCY }}/${{ secrets.OCIR_REPO }}/todo-${{ matrix.service.name }}:latest
+          cache-from: type=registry,ref=${{ secrets.DOCKER_USERNAME }}/todo-${{ matrix.service.name }}:buildcache
+          build-args: |
+            BUILD_DATE=${{ steps.meta.outputs.build_date }}
+            VCS_REF=${{ steps.meta.outputs.image_tag }}
+            VERSION=${{ inputs.version }}
+          labels: |
+            org.opencontainers.image.created=${{ steps.meta.outputs.build_date }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ inputs.version }}
+
+      - name: Scan image for vulnerabilities
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: ${{ secrets.DOCKER_USERNAME }}/todo-${{ matrix.service.name }}:${{ steps.meta.outputs.image_tag }}
+          format: 'sarif'
+          output: 'trivy-results-${{ matrix.service.name }}.sarif'
+          severity: 'CRITICAL,HIGH'
+          exit-code: '0'
+
+      - name: Upload Trivy scan results to GitHub Security
+        uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: 'trivy-results-${{ matrix.service.name }}.sarif'
+          category: 'trivy-${{ matrix.service.name }}'
+
+  summary:
+    name: Build Summary
+    runs-on: ubuntu-latest
+    needs: build
+    if: always()
+
+    steps:
+      - name: Generate build summary
+        run: |
+          echo "## Docker Image Build Summary" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "**Build Status:** ${{ needs.build.result }}" >> $GITHUB_STEP_SUMMARY
+          echo "**Image Tag:** ${{ needs.build.outputs.image_tag }}" >> $GITHUB_STEP_SUMMARY
+          echo "**Version:** ${{ inputs.version }}" >> $GITHUB_STEP_SUMMARY
+          echo "**Commit:** ${{ github.sha }}" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "### Services Built" >> $GITHUB_STEP_SUMMARY
+          echo "- chat-api" >> $GITHUB_STEP_SUMMARY
+          echo "- task-service" >> $GITHUB_STEP_SUMMARY
+          echo "- recurring-service" >> $GITHUB_STEP_SUMMARY
+          echo "- notification-service" >> $GITHUB_STEP_SUMMARY
+          echo "- audit-service" >> $GITHUB_STEP_SUMMARY
+          echo "- websocket-service" >> $GITHUB_STEP_SUMMARY
+          echo "- frontend" >> $GITHUB_STEP_SUMMARY

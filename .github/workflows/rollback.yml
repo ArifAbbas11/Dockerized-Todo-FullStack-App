@@ -1,0 +1,243 @@
+name: Rollback Deployment
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Environment to rollback'
+        required: true
+        type: choice
+        options:
+          - staging
+          - production
+      revision:
+        description: 'Helm revision to rollback to (leave empty for previous)'
+        required: false
+        type: string
+
+jobs:
+  rollback:
+    name: Rollback ${{ inputs.environment }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: ${{ inputs.environment }}-rollback
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup kubectl
+        uses: azure/setup-kubectl@v3
+        with:
+          version: 'v1.28.0'
+
+      - name: Setup Helm
+        uses: azure/setup-helm@v3
+        with:
+          version: 'v3.13.0'
+
+      - name: Configure kubectl
+        run: |
+          mkdir -p $HOME/.kube
+
+          if [ "${{ inputs.environment }}" = "production" ]; then
+            echo "${{ secrets.KUBECONFIG_PRODUCTION }}" | base64 -d > $HOME/.kube/config
+            NAMESPACE="production"
+            RELEASE_NAME="todo-app-prod"
+          else
+            echo "${{ secrets.KUBECONFIG_STAGING }}" | base64 -d > $HOME/.kube/config
+            NAMESPACE="staging"
+            RELEASE_NAME="todo-app-staging"
+          fi
+
+          chmod 600 $HOME/.kube/config
+          echo "NAMESPACE=$NAMESPACE" >> $GITHUB_ENV
+          echo "RELEASE_NAME=$RELEASE_NAME" >> $GITHUB_ENV
+
+          # Verify connection
+          kubectl cluster-info
+          kubectl get nodes
+
+      - name: Get current deployment state
+        id: current
+        run: |
+          echo "Current deployment state:"
+
+          # Get current revision
+          CURRENT_REVISION=$(helm list -n ${{ env.NAMESPACE }} -o json | \
+            jq -r '.[] | select(.name=="${{ env.RELEASE_NAME }}") | .revision')
+          echo "current_revision=$CURRENT_REVISION" >> $GITHUB_OUTPUT
+          echo "Current revision: $CURRENT_REVISION"
+
+          # Get helm history
+          echo "Helm history:"
+          helm history ${{ env.RELEASE_NAME }} -n ${{ env.NAMESPACE }}
+
+          # Get current pod status
+          echo "Current pods:"
+          kubectl get pods -n ${{ env.NAMESPACE }} -l app.kubernetes.io/instance=${{ env.RELEASE_NAME }}
+
+      - name: Determine rollback target
+        id: target
+        run: |
+          CURRENT_REV=${{ steps.current.outputs.current_revision }}
+
+          if [ -n "${{ inputs.revision }}" ]; then
+            TARGET_REV=${{ inputs.revision }}
+            echo "Using specified revision: $TARGET_REV"
+          else
+            TARGET_REV=$((CURRENT_REV - 1))
+            echo "Rolling back to previous revision: $TARGET_REV"
+          fi
+
+          if [ $TARGET_REV -lt 1 ]; then
+            echo "❌ Cannot rollback - no previous revision available"
+            exit 1
+          fi
+
+          echo "target_revision=$TARGET_REV" >> $GITHUB_OUTPUT
+
+      - name: Confirm rollback
+        run: |
+          echo "⚠️  ROLLBACK CONFIRMATION"
+          echo "Environment: ${{ inputs.environment }}"
+          echo "Current Revision: ${{ steps.current.outputs.current_revision }}"
+          echo "Target Revision: ${{ steps.target.outputs.target_revision }}"
+          echo ""
+          echo "This will rollback the deployment to the previous state."
+          echo "Proceeding with rollback in 5 seconds..."
+          sleep 5
+
+      - name: Execute rollback
+        id: rollback
+        run: |
+          echo "Executing rollback..."
+
+          helm rollback ${{ env.RELEASE_NAME }} ${{ steps.target.outputs.target_revision }} \
+            -n ${{ env.NAMESPACE }} \
+            --wait \
+            --timeout 10m \
+            --cleanup-on-fail
+
+          NEW_REVISION=$(helm list -n ${{ env.NAMESPACE }} -o json | \
+            jq -r '.[] | select(.name=="${{ env.RELEASE_NAME }}") | .revision')
+          echo "new_revision=$NEW_REVISION" >> $GITHUB_OUTPUT
+
+          echo "✅ Rollback completed to revision ${{ steps.target.outputs.target_revision }}"
+          echo "New revision number: $NEW_REVISION"
+
+      - name: Verify rollback
+        run: |
+          echo "Verifying rollback..."
+
+          # Wait for all pods to be ready
+          kubectl wait --for=condition=ready pod \
+            -l app.kubernetes.io/instance=${{ env.RELEASE_NAME }} \
+            -n ${{ env.NAMESPACE }} \
+            --timeout=300s
+
+          # Get pod status
+          echo "Pod status after rollback:"
+          kubectl get pods -n ${{ env.NAMESPACE }} -l app.kubernetes.io/instance=${{ env.RELEASE_NAME }}
+
+          # Check all pods are running
+          NOT_RUNNING=$(kubectl get pods -n ${{ env.NAMESPACE }} \
+            -l app.kubernetes.io/instance=${{ env.RELEASE_NAME }} \
+            --field-selector=status.phase!=Running --no-headers | wc -l)
+
+          if [ "$NOT_RUNNING" -gt 0 ]; then
+            echo "❌ Some pods are not running after rollback"
+            exit 1
+          fi
+
+          echo "✅ All pods are running after rollback"
+
+      - name: Run health checks
+        run: |
+          echo "Running health checks..."
+
+          SERVICES=("chat-api" "task-service" "recurring-service" "notification-service" "audit-service" "websocket-service")
+          FAILED=0
+
+          for SERVICE in "${SERVICES[@]}"; do
+            echo "Checking $SERVICE..."
+
+            POD=$(kubectl get pod -n ${{ env.NAMESPACE }} \
+              -l app.kubernetes.io/name=$SERVICE \
+              -o jsonpath='{.items[0].metadata.name}')
+
+            if [ -n "$POD" ]; then
+              HEALTH=$(kubectl exec -n ${{ env.NAMESPACE }} $POD -c $SERVICE -- \
+                curl -s -f http://localhost:8000/health 2>/dev/null || echo "failed")
+
+              if echo "$HEALTH" | grep -q "healthy\|ok\|status"; then
+                echo "✅ $SERVICE is healthy"
+              else
+                echo "❌ $SERVICE health check failed"
+                FAILED=$((FAILED + 1))
+              fi
+            else
+              echo "⚠️  No pod found for $SERVICE"
+            fi
+          done
+
+          if [ $FAILED -gt 0 ]; then
+            echo "❌ $FAILED service(s) failed health checks"
+            exit 1
+          fi
+
+          echo "✅ All services passed health checks"
+
+      - name: Monitor stability
+        run: |
+          echo "Monitoring deployment stability for 1 minute..."
+
+          for i in {1..12}; do
+            sleep 5
+
+            NOT_READY=$(kubectl get pods -n ${{ env.NAMESPACE }} \
+              -l app.kubernetes.io/instance=${{ env.RELEASE_NAME }} \
+              --field-selector=status.phase!=Running --no-headers | wc -l)
+
+            if [ "$NOT_READY" -gt 0 ]; then
+              echo "❌ Deployment became unstable after rollback"
+              exit 1
+            fi
+
+            echo "Check $i/12: All pods ready"
+          done
+
+          echo "✅ Deployment stable for 1 minute"
+
+      - name: Generate rollback summary
+        if: always()
+        run: |
+          echo "## Rollback Summary" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "**Status:** ${{ job.status }}" >> $GITHUB_STEP_SUMMARY
+          echo "**Environment:** ${{ inputs.environment }}" >> $GITHUB_STEP_SUMMARY
+          echo "**Previous Revision:** ${{ steps.current.outputs.current_revision }}" >> $GITHUB_STEP_SUMMARY
+          echo "**Rolled Back To:** ${{ steps.target.outputs.target_revision }}" >> $GITHUB_STEP_SUMMARY
+          echo "**New Revision:** ${{ steps.rollback.outputs.new_revision }}" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "### Current Pod Status" >> $GITHUB_STEP_SUMMARY
+          kubectl get pods -n ${{ env.NAMESPACE }} -l app.kubernetes.io/instance=${{ env.RELEASE_NAME }} >> $GITHUB_STEP_SUMMARY || true
+
+      - name: Notify on success
+        if: success()
+        run: |
+          echo "✅ Rollback completed successfully!"
+          echo "Environment: ${{ inputs.environment }}"
+          echo "Rolled back to revision: ${{ steps.target.outputs.target_revision }}"
+
+      - name: Notify on failure
+        if: failure()
+        run: |
+          echo "❌ Rollback failed!"
+          echo "Environment: ${{ inputs.environment }}"
+          echo "Check logs: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+
+          # Get recent events
+          echo "Recent events:"
+          kubectl get events -n ${{ env.NAMESPACE }} --sort-by='.lastTimestamp' | tail -20

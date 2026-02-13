@@ -1,0 +1,287 @@
+name: Deploy to Production
+
+on:
+  workflow_call:
+    inputs:
+      image_tag:
+        description: 'Docker image tag to deploy'
+        required: true
+        type: string
+      version:
+        description: 'Semantic version'
+        required: true
+        type: string
+
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: 'Docker image tag to deploy'
+        required: true
+      version:
+        description: 'Semantic version'
+        required: true
+        default: 'v1.0.0'
+
+env:
+  HELM_CHART_PATH: ./charts/todo-app
+  HELM_VALUES_FILE: ./charts/todo-app/values-prod.yaml
+  NAMESPACE: production
+  RELEASE_NAME: todo-app-prod
+
+jobs:
+  approval:
+    name: Manual Approval Required
+    runs-on: ubuntu-latest
+    environment:
+      name: production-approval
+    steps:
+      - name: Wait for approval
+        run: |
+          echo "⏳ Waiting for manual approval to deploy to production..."
+          echo "Image Tag: ${{ inputs.image_tag }}"
+          echo "Version: ${{ inputs.version }}"
+
+  deploy:
+    name: Deploy to Production
+    runs-on: ubuntu-latest
+    needs: approval
+    timeout-minutes: 20
+    environment:
+      name: production
+      url: https://todo.example.com
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup kubectl
+        uses: azure/setup-kubectl@v3
+        with:
+          version: 'v1.28.0'
+
+      - name: Setup Helm
+        uses: azure/setup-helm@v3
+        with:
+          version: 'v3.13.0'
+
+      - name: Configure kubectl for production cluster
+        run: |
+          mkdir -p $HOME/.kube
+          echo "${{ secrets.KUBECONFIG_PRODUCTION }}" | base64 -d > $HOME/.kube/config
+          chmod 600 $HOME/.kube/config
+
+          # Verify connection
+          kubectl cluster-info
+          kubectl get nodes
+
+      - name: Create namespace if not exists
+        run: |
+          kubectl create namespace ${{ env.NAMESPACE }} --dry-run=client -o yaml | kubectl apply -f -
+
+      - name: Backup current deployment
+        id: backup
+        run: |
+          # Get current release revision
+          CURRENT_REVISION=$(helm list -n ${{ env.NAMESPACE }} -o json | jq -r '.[] | select(.name=="${{ env.RELEASE_NAME }}") | .revision' || echo "0")
+          echo "current_revision=$CURRENT_REVISION" >> $GITHUB_OUTPUT
+
+          # Get current image tags
+          kubectl get deployment -n ${{ env.NAMESPACE }} -o json | \
+            jq -r '.items[] | select(.metadata.labels["app.kubernetes.io/instance"]=="${{ env.RELEASE_NAME }}") |
+            "\(.metadata.name): \(.spec.template.spec.containers[0].image)"' > deployment-backup.txt
+
+          echo "Backup created for revision: $CURRENT_REVISION"
+          cat deployment-backup.txt
+
+      - name: Create/Update secrets
+        run: |
+          # Delete existing secret if it exists
+          kubectl delete secret todo-app-secrets -n ${{ env.NAMESPACE }} --ignore-not-found=true
+
+          # Create new secret
+          kubectl create secret generic todo-app-secrets \
+            -n ${{ env.NAMESPACE }} \
+            --from-literal=DATABASE_URL="${{ secrets.DATABASE_URL_PROD }}" \
+            --from-literal=JWT_SECRET="${{ secrets.JWT_SECRET_PROD }}" \
+            --from-literal=GROQ_API_KEY="${{ secrets.GROQ_API_KEY }}" \
+            --from-literal=BETTER_AUTH_SECRET="${{ secrets.BETTER_AUTH_SECRET_PROD }}"
+
+      - name: Update Helm dependencies
+        run: |
+          cd ${{ env.HELM_CHART_PATH }}
+          helm dependency update
+
+      - name: Deploy with Helm (Rolling Update)
+        id: deploy
+        run: |
+          helm upgrade --install ${{ env.RELEASE_NAME }} ${{ env.HELM_CHART_PATH }} \
+            --namespace ${{ env.NAMESPACE }} \
+            --create-namespace \
+            --values ${{ env.HELM_VALUES_FILE }} \
+            --set global.image.tag=${{ inputs.image_tag }} \
+            --set global.image.registry=${{ secrets.OCIR_REGION }}.ocir.io/${{ secrets.OCIR_TENANCY }}/${{ secrets.OCIR_REPO }} \
+            --set global.version=${{ inputs.version }} \
+            --wait \
+            --timeout 15m \
+            --atomic \
+            --cleanup-on-fail
+
+          NEW_REVISION=$(helm list -n ${{ env.NAMESPACE }} -o json | jq -r '.[] | select(.name=="${{ env.RELEASE_NAME }}") | .revision')
+          echo "new_revision=$NEW_REVISION" >> $GITHUB_OUTPUT
+
+      - name: Verify deployment
+        id: verify
+        run: |
+          echo "Checking deployment status..."
+
+          # Wait for all pods to be ready
+          kubectl wait --for=condition=ready pod \
+            -l app.kubernetes.io/instance=${{ env.RELEASE_NAME }} \
+            -n ${{ env.NAMESPACE }} \
+            --timeout=600s
+
+          # Get pod status
+          echo "Pod Status:"
+          kubectl get pods -n ${{ env.NAMESPACE }} -l app.kubernetes.io/instance=${{ env.RELEASE_NAME }}
+
+          # Check all pods are running
+          NOT_RUNNING=$(kubectl get pods -n ${{ env.NAMESPACE }} -l app.kubernetes.io/instance=${{ env.RELEASE_NAME }} \
+            --field-selector=status.phase!=Running --no-headers | wc -l)
+
+          if [ "$NOT_RUNNING" -gt 0 ]; then
+            echo "❌ Some pods are not running"
+            echo "deployment_healthy=false" >> $GITHUB_OUTPUT
+            exit 1
+          else
+            echo "✅ All pods are running"
+            echo "deployment_healthy=true" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Run production smoke tests
+        run: |
+          echo "Running production smoke tests..."
+
+          # Test each service health endpoint
+          SERVICES=("chat-api" "task-service" "recurring-service" "notification-service" "audit-service" "websocket-service")
+          FAILED=0
+
+          for SERVICE in "${SERVICES[@]}"; do
+            echo "Testing $SERVICE..."
+
+            POD=$(kubectl get pod -n ${{ env.NAMESPACE }} -l app.kubernetes.io/name=$SERVICE -o jsonpath='{.items[0].metadata.name}')
+
+            if [ -n "$POD" ]; then
+              # Try health check 3 times with 5 second delay
+              for i in {1..3}; do
+                HEALTH=$(kubectl exec -n ${{ env.NAMESPACE }} $POD -c $SERVICE -- curl -s -f http://localhost:8000/health 2>/dev/null || echo "failed")
+
+                if echo "$HEALTH" | grep -q "healthy\|ok\|status"; then
+                  echo "✅ $SERVICE is healthy (attempt $i)"
+                  break
+                else
+                  if [ $i -eq 3 ]; then
+                    echo "❌ $SERVICE health check failed after 3 attempts"
+                    FAILED=$((FAILED + 1))
+                  else
+                    echo "⚠️  $SERVICE health check failed, retrying..."
+                    sleep 5
+                  fi
+                fi
+              done
+            else
+              echo "❌ No pod found for $SERVICE"
+              FAILED=$((FAILED + 1))
+            fi
+          done
+
+          if [ $FAILED -gt 0 ]; then
+            echo "❌ $FAILED service(s) failed health checks"
+            exit 1
+          else
+            echo "✅ All services passed health checks"
+          fi
+
+      - name: Monitor deployment for 2 minutes
+        run: |
+          echo "Monitoring deployment stability..."
+
+          for i in {1..24}; do
+            sleep 5
+
+            # Check for any pod restarts or failures
+            RESTARTS=$(kubectl get pods -n ${{ env.NAMESPACE }} -l app.kubernetes.io/instance=${{ env.RELEASE_NAME }} \
+              -o jsonpath='{.items[*].status.containerStatuses[*].restartCount}' | tr ' ' '\n' | awk '{s+=$1} END {print s}')
+
+            NOT_READY=$(kubectl get pods -n ${{ env.NAMESPACE }} -l app.kubernetes.io/instance=${{ env.RELEASE_NAME }} \
+              --field-selector=status.phase!=Running --no-headers | wc -l)
+
+            if [ "$NOT_READY" -gt 0 ]; then
+              echo "❌ Deployment became unstable - pods not ready"
+              exit 1
+            fi
+
+            echo "Check $i/24: $RESTARTS total restarts, $NOT_READY pods not ready"
+          done
+
+          echo "✅ Deployment stable for 2 minutes"
+
+      - name: Generate deployment summary
+        if: always()
+        run: |
+          echo "## Production Deployment Summary" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "**Status:** ${{ job.status }}" >> $GITHUB_STEP_SUMMARY
+          echo "**Environment:** production" >> $GITHUB_STEP_SUMMARY
+          echo "**Image Tag:** ${{ inputs.image_tag }}" >> $GITHUB_STEP_SUMMARY
+          echo "**Version:** ${{ inputs.version }}" >> $GITHUB_STEP_SUMMARY
+          echo "**Helm Revision:** ${{ steps.deploy.outputs.new_revision }}" >> $GITHUB_STEP_SUMMARY
+          echo "**Previous Revision:** ${{ steps.backup.outputs.current_revision }}" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "### Deployed Services" >> $GITHUB_STEP_SUMMARY
+          kubectl get pods -n ${{ env.NAMESPACE }} -l app.kubernetes.io/instance=${{ env.RELEASE_NAME }} >> $GITHUB_STEP_SUMMARY || true
+
+      - name: Rollback on failure
+        if: failure() && steps.deploy.outcome == 'success'
+        run: |
+          echo "❌ Deployment verification failed - initiating rollback..."
+
+          PREVIOUS_REVISION=${{ steps.backup.outputs.current_revision }}
+
+          if [ "$PREVIOUS_REVISION" != "0" ]; then
+            echo "Rolling back to revision $PREVIOUS_REVISION..."
+
+            helm rollback ${{ env.RELEASE_NAME }} $PREVIOUS_REVISION \
+              -n ${{ env.NAMESPACE }} \
+              --wait \
+              --timeout 10m
+
+            echo "✅ Rollback completed"
+
+            # Verify rollback
+            kubectl wait --for=condition=ready pod \
+              -l app.kubernetes.io/instance=${{ env.RELEASE_NAME }} \
+              -n ${{ env.NAMESPACE }} \
+              --timeout=300s
+
+            echo "✅ Rollback verified - all pods ready"
+          else
+            echo "⚠️  No previous revision to rollback to"
+          fi
+
+      - name: Notify on success
+        if: success()
+        run: |
+          echo "✅ Production deployment successful!"
+          echo "Version: ${{ inputs.version }}"
+          echo "Image Tag: ${{ inputs.image_tag }}"
+          echo "Helm Revision: ${{ steps.deploy.outputs.new_revision }}"
+
+      - name: Notify on failure
+        if: failure()
+        run: |
+          echo "❌ Production deployment failed!"
+          echo "Check logs: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+
+          # Get recent events
+          echo "Recent events:"
+          kubectl get events -n ${{ env.NAMESPACE }} --sort-by='.lastTimestamp' | tail -20
