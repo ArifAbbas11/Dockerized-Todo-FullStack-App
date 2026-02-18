@@ -1,0 +1,16 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "todo-app.fullname" . }}-websocket-service
+  labels:
+    app: websocket-service
+    {{- include "todo-app.labels" . | nindent 4 }}
+spec:
+  type: {{ .Values.websocketService.service.type }}
+  ports:
+  - port: {{ .Values.websocketService.service.port }}
+    targetPort: {{ .Values.websocketService.service.targetPort }}
+    protocol: TCP
+    name: http
+  selector:
+    app: websocket-service

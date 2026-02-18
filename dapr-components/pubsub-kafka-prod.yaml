@@ -1,0 +1,76 @@
+apiVersion: dapr.io/v1alpha1
+kind: Component
+metadata:
+  name: pubsub-kafka
+  namespace: default
+spec:
+  type: pubsub.kafka
+  version: v1
+  metadata:
+  # Production (Oracle Streaming Service - Kafka-compatible)
+  # Oracle Streaming uses Kafka protocol with SASL_SSL authentication
+  - name: brokers
+    value: "cell-1.streaming.us-ashburn-1.oci.oraclecloud.com:9092"
+  - name: consumerGroup
+    value: "todo-app-prod"
+  - name: clientId
+    value: "todo-app-prod"
+
+  # Authentication - SASL_SSL with PLAIN mechanism
+  - name: authType
+    value: "password"
+  - name: saslUsername
+    secretKeyRef:
+      name: oci-streaming-credentials
+      key: username
+  - name: saslPassword
+    secretKeyRef:
+      name: oci-streaming-credentials
+      key: password
+  - name: saslMechanism
+    value: "PLAIN"
+
+  # TLS/SSL Configuration
+  - name: skipVerify
+    value: "false"
+  - name: caCert
+    secretKeyRef:
+      name: oci-streaming-credentials
+      key: ca-cert
+
+  # Performance and reliability settings
+  - name: maxMessageBytes
+    value: "1024000"
+  - name: consumeRetryInterval
+    value: "200ms"
+  - name: version
+    value: "2.0.0"
+
+  # Enable idempotent producer for exactly-once semantics
+  - name: enableIdempotence
+    value: "true"
+
+  # Retry configuration
+  - name: maxRetries
+    value: "5"
+  - name: retryBackoff
+    value: "200ms"
+
+  # Consumer configuration
+  - name: sessionTimeout
+    value: "30000"
+  - name: heartbeatInterval
+    value: "3000"
+
+  # Producer configuration
+  - name: acks
+    value: "all"
+  - name: compression
+    value: "snappy"
+
+scopes:
+  - task-service
+  - audit-service
+  - recurring-service
+  - notification-service
+  - websocket-service

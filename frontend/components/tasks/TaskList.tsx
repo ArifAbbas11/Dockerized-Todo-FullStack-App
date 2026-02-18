@@ -1,356 +1,487 @@
 'use client';
 
 /**
- * TaskList component for displaying all user tasks.
- * Fetches tasks from API, handles loading/error states, and shows empty state.
- * Includes search and filter functionality.
+ * TaskList component with real-time WebSocket updates.
+ * Displays all user tasks with search, filter, and real-time synchronization.
  */
 
-import { useState, useEffect, useMemo } from 'react';
-import { tasksApi, ApiError } from '@/lib/api';
-import type { Task } from '@/lib/types';
+import { useState, useEffect } from 'react';
+import { useTaskStore, fetchTasks } from '@/lib/taskStore';
+import { useWebSocket } from '@/lib/websocket';
+import type { Task } from '@/lib/taskStore';
 import TaskItem from './TaskItem';
-import TaskFilters from './TaskFilters';
+import SearchBar from './SearchBar';
+import FilterControls, { type FilterOptions } from './FilterControls';
+import SortControls, { type SortOptions } from './SortControls';
 
 interface TaskListProps {
   refreshTrigger?: number;
 }
 
 export default function TaskList({ refreshTrigger }: TaskListProps) {
-  const [tasks, setTasks] = useState<Task[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
-  const [error, setError] = useState<string>('');
+  const { tasks, isLoading, error, handleTaskEvent } = useTaskStore();
   const [searchQuery, setSearchQuery] = useState('');
-  const [filterStatus, setFilterStatus] = useState<'all' | 'active' | 'completed'>('all');
+  const [filterStatus, setFilterStatus] = useState<'all' | 'active' | 'completed' | 'today' | 'week' | 'overdue' | 'no-due-date' | 'high-priority'>('all');
+  const [filters, setFilters] = useState<FilterOptions>({});
+  const [sortOptions, setSortOptions] = useState<SortOptions>({ sort_by: 'created_at', ascending: false });
+  const [wsConnected, setWsConnected] = useState(false);
 
   /**
-   * Fetch tasks from API
+   * Setup WebSocket connection for real-time updates
    */
-  const fetchTasks = async () => {
-    setIsLoading(true);
-    setError('');
+  const { isConnected } = useWebSocket({
+    enabled: true,
+    onConnect: () => {
+      console.log('WebSocket connected - real-time updates enabled');
+      setWsConnected(true);
+    },
+    onDisconnect: () => {
+      console.log('WebSocket disconnected');
+      setWsConnected(false);
+    },
+    onTaskEvent: (event) => {
+      console.log('Received task event:', event.event_type, event.data);
+      handleTaskEvent(event);
+    },
+    onError: (error) => {
+      console.error('WebSocket error:', error);
+    },
+  });
 
-    try {
-      const response = await tasksApi.getTasks();
-      setTasks(response.data.tasks);
-    } catch (error) {
-      if (error instanceof ApiError) {
-        setError(error.message);
-      } else {
-        setError('Failed to load tasks. Please try again.');
-      }
-    } finally {
-      setIsLoading(false);
+  /**
+   * Fetch tasks on mount and when refreshTrigger changes
+   */
+  useEffect(() => {
+    fetchTasks();
+  }, [refreshTrigger]);
+
+  /**
+   * Filter and sort tasks based on all criteria
+   */
+  const filteredAndSortedTasks = (() => {
+    let result = [...tasks];
+    const now = new Date();
+    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const todayEnd = new Date(todayStart.getTime() + 24 * 60 * 60 * 1000);
+    const weekEnd = new Date(todayStart.getTime() + 7 * 24 * 60 * 60 * 1000);
+
+    // Filter by status
+    if (filterStatus === 'active') {
+      result = result.filter(task => !task.is_completed);
+    } else if (filterStatus === 'completed') {
+      result = result.filter(task => task.is_completed);
+    } else if (filterStatus === 'today') {
+      result = result.filter(task =>
+        !task.is_completed && task.due_date &&
+        new Date(task.due_date) >= todayStart &&
+        new Date(task.due_date) < todayEnd
+      );
+    } else if (filterStatus === 'week') {
+      result = result.filter(task =>
+        !task.is_completed && task.due_date &&
+        new Date(task.due_date) >= todayStart &&
+        new Date(task.due_date) < weekEnd
+      );
+    } else if (filterStatus === 'overdue') {
+      result = result.filter(task =>
+        !task.is_completed && task.due_date &&
+        new Date(task.due_date) < now
+      );
+    } else if (filterStatus === 'no-due-date') {
+      result = result.filter(task => !task.is_completed && !task.due_date);
+    } else if (filterStatus === 'high-priority') {
+      result = result.filter(task =>
+        !task.is_completed && (task.priority === 'high' || task.priority === 'urgent')
+      );
     }
-  };
+
+    // Filter by search query
+    if (searchQuery) {
+      const query = searchQuery.toLowerCase();
+      result = result.filter(task =>
+        task.title.toLowerCase().includes(query) ||
+        task.description?.toLowerCase().includes(query) ||
+        (task.tags && task.tags.some((tag) => tag.toLowerCase().includes(query)))
+      );
+    }
+
+    // Apply advanced filters
+    if (filters.priority) {
+      result = result.filter(task => task.priority === filters.priority);
+    }
+    if (filters.category) {
+      result = result.filter(task => task.category === filters.category);
+    }
+    if (filters.has_due_date) {
+      result = result.filter(task => task.due_date != null);
+    }
+    if (filters.overdue) {
+      const now = new Date();
+      result = result.filter(task =>
+        task.due_date && new Date(task.due_date) < now && !task.is_completed
+      );
+    }
+    if (filters.upcoming_days) {
+      const now = new Date();
+      const futureDate = new Date(now.getTime() + filters.upcoming_days * 24 * 60 * 60 * 1000);
+      result = result.filter(task =>
+        task.due_date && new Date(task.due_date) >= now && new Date(task.due_date) <= futureDate
+      );
+    }
+
+    // Sort tasks
+    result.sort((a, b) => {
+      let comparison = 0;
+
+      switch (sortOptions.sort_by) {
+        case 'title':
+          comparison = a.title.localeCompare(b.title);
+          break;
+        case 'priority':
+          const priorityOrder = { urgent: 4, high: 3, medium: 2, low: 1 };
+          comparison = (priorityOrder[a.priority as keyof typeof priorityOrder] || 0) -
+                      (priorityOrder[b.priority as keyof typeof priorityOrder] || 0);
+          break;
+        case 'due_date':
+          if (!a.due_date && !b.due_date) comparison = 0;
+          else if (!a.due_date) comparison = 1;
+          else if (!b.due_date) comparison = -1;
+          else comparison = new Date(a.due_date).getTime() - new Date(b.due_date).getTime();
+          break;
+        case 'importance':
+          // Importance = priority + (has due date) + (overdue)
+          const getImportance = (task: Task) => {
+            const priorityOrder = { urgent: 4, high: 3, medium: 2, low: 1 };
+            let score = priorityOrder[task.priority as keyof typeof priorityOrder] || 0;
+            if (task.due_date) score += 1;
+            if (task.due_date && new Date(task.due_date) < new Date() && !task.is_completed) score += 2;
+            return score;
+          };
+          comparison = getImportance(b) - getImportance(a);
+          break;
+        case 'created_at':
+          comparison = new Date(a.created_at).getTime() - new Date(b.created_at).getTime();
+          break;
+        case 'updated_at':
+          comparison = new Date(a.updated_at).getTime() - new Date(b.updated_at).getTime();
+          break;
+      }
+
+      return sortOptions.ascending ? comparison : -comparison;
+    });
+
+    return result;
+  })();
 
   /**
    * Handle task update
    */
   const handleTaskUpdated = (updatedTask: Task) => {
-    setTasks((prevTasks) =>
-      prevTasks.map((task) => (task.id === updatedTask.id ? updatedTask : task))
-    );
+    // Updates will come via WebSocket, but we can also update locally for immediate feedback
+    useTaskStore.getState().updateTask(updatedTask.id, updatedTask);
   };
 
   /**
    * Handle task deletion
    */
   const handleTaskDeleted = (taskId: string) => {
-    setTasks((prevTasks) => prevTasks.filter((task) => task.id !== taskId));
+    // Optimistic update: remove immediately for instant feedback
+    useTaskStore.getState().removeTask(taskId);
+    console.log('Task deleted:', taskId);
   };
 
-  /**
-   * Add new task to the list (for optimistic updates)
-   */
-  const addTask = (newTask: Task) => {
-    setTasks((prevTasks) => [newTask, ...prevTasks]);
-  };
-
-  // Fetch tasks on mount and when refreshTrigger changes
-  useEffect(() => {
-    fetchTasks();
-  }, [refreshTrigger]);
-
-  // Listen for chatbot task updates
-  useEffect(() => {
-    const handleChatbotRefresh = () => {
-      fetchTasks();
-    };
-
-    window.addEventListener('taskListRefresh', handleChatbotRefresh);
-
-    return () => {
-      window.removeEventListener('taskListRefresh', handleChatbotRefresh);
-    };
-  }, []);
-
-  /**
-   * Filter and search tasks
-   */
-  const filteredTasks = useMemo(() => {
-    let filtered = tasks;
-
-    // Apply status filter
-    if (filterStatus === 'active') {
-      filtered = filtered.filter((task) => !task.is_completed);
-    } else if (filterStatus === 'completed') {
-      filtered = filtered.filter((task) => task.is_completed);
-    }
-
-    // Apply search filter
-    if (searchQuery.trim()) {
-      const query = searchQuery.toLowerCase();
-      filtered = filtered.filter(
-        (task) =>
-          task.title.toLowerCase().includes(query) ||
-          (task.description && task.description.toLowerCase().includes(query))
-      );
-    }
-
-    return filtered;
-  }, [tasks, filterStatus, searchQuery]);
-
-  /**
-   * Calculate task counts for filter buttons
-   */
-  const taskCounts = useMemo(() => {
-    return {
-      all: tasks.length,
-      active: tasks.filter((task) => !task.is_completed).length,
-      completed: tasks.filter((task) => task.is_completed).length,
-    };
-  }, [tasks]);
-
-  // Loading state with skeleton loaders
-  if (isLoading) {
+  if (isLoading && tasks.length === 0) {
     return (
-      <div className="w-full space-y-6">
-        {/* Skeleton header */}
-        <div className="flex items-center justify-between">
-          <div className="space-y-2">
-            <div className="h-8 w-48 bg-gray-200 dark:bg-gray-700 rounded-lg animate-shimmer"></div>
-            <div className="h-4 w-64 bg-gray-200 dark:bg-gray-700 rounded animate-shimmer"></div>
-          </div>
-        </div>
-
-        {/* Skeleton filters */}
-        <div className="space-y-4">
-          <div className="h-12 w-full bg-gray-200 dark:bg-gray-700 rounded-xl animate-shimmer"></div>
-          <div className="h-10 w-80 bg-gray-200 dark:bg-gray-700 rounded-xl animate-shimmer"></div>
-        </div>
-
-        {/* Skeleton task cards */}
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          {[1, 2, 3, 4].map((i) => (
-            <div
-              key={i}
-              className="bg-white/80 dark:bg-gray-800/80 backdrop-blur-sm rounded-xl p-6 border border-gray-200/50 dark:border-gray-700/50"
-              style={{ animationDelay: `${i * 100}ms` }}
-            >
-              <div className="flex items-start gap-4">
-                {/* Skeleton checkbox */}
-                <div className="w-7 h-7 bg-gray-200 dark:bg-gray-700 rounded-lg animate-shimmer flex-shrink-0"></div>
-
-                {/* Skeleton content */}
-                <div className="flex-1 space-y-3">
-                  <div className="h-6 w-3/4 bg-gray-200 dark:bg-gray-700 rounded animate-shimmer"></div>
-                  <div className="h-4 w-full bg-gray-200 dark:bg-gray-700 rounded animate-shimmer"></div>
-                  <div className="h-4 w-5/6 bg-gray-200 dark:bg-gray-700 rounded animate-shimmer"></div>
-
-                  {/* Skeleton badges */}
-                  <div className="flex gap-2">
-                    <div className="h-6 w-20 bg-gray-200 dark:bg-gray-700 rounded-lg animate-shimmer"></div>
-                    <div className="h-6 w-16 bg-gray-200 dark:bg-gray-700 rounded-lg animate-shimmer"></div>
-                  </div>
-                </div>
-
-                {/* Skeleton action buttons */}
-                <div className="flex gap-1 flex-shrink-0">
-                  <div className="w-10 h-10 bg-gray-200 dark:bg-gray-700 rounded-lg animate-shimmer"></div>
-                  <div className="w-10 h-10 bg-gray-200 dark:bg-gray-700 rounded-lg animate-shimmer"></div>
-                </div>
-              </div>
-            </div>
-          ))}
+      <div className="flex items-center justify-center py-12">
+        <div className="text-center">
+          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600 mx-auto"></div>
+          <p className="mt-4 text-gray-600">Loading tasks...</p>
         </div>
       </div>
     );
   }
 
-  // Error state
   if (error) {
     return (
-      <div className="w-full bg-white/80 dark:bg-gray-800/80 backdrop-blur-sm rounded-xl p-8 border border-red-200 dark:border-red-800">
-        <div className="text-center">
-          <div className="inline-flex items-center justify-center w-16 h-16 rounded-full bg-red-100 dark:bg-red-900/30 mb-4">
-            <svg
-              className="w-8 h-8 text-red-600 dark:text-red-400"
-              fill="none"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              strokeWidth="2"
-              viewBox="0 0 24 24"
-              stroke="currentColor"
-            >
-              <path d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"></path>
-            </svg>
-          </div>
-          <h3 className="text-lg font-semibold text-gray-900 dark:text-white mb-2">
-            Failed to Load Tasks
-          </h3>
-          <p className="text-gray-600 dark:text-gray-300 mb-4">{error}</p>
+      <div className="bg-red-50 border border-red-200 rounded-lg p-4">
+        <p className="text-red-800">{error}</p>
+        <button
+          onClick={() => fetchTasks()}
+          className="mt-2 text-sm text-red-600 hover:text-red-800 underline"
+        >
+          Try again
+        </button>
+      </div>
+    );
+  }
+
+  // Calculate task counts for filter buttons
+  const now = new Date();
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const todayEnd = new Date(todayStart.getTime() + 24 * 60 * 60 * 1000);
+  const weekEnd = new Date(todayStart.getTime() + 7 * 24 * 60 * 60 * 1000);
+
+  const allCount = tasks.length;
+  const activeCount = tasks.filter(task => !task.is_completed).length;
+  const completedCount = tasks.filter(task => task.is_completed).length;
+  const todayCount = tasks.filter(task =>
+    !task.is_completed && task.due_date &&
+    new Date(task.due_date) >= todayStart &&
+    new Date(task.due_date) < todayEnd
+  ).length;
+  const weekCount = tasks.filter(task =>
+    !task.is_completed && task.due_date &&
+    new Date(task.due_date) >= todayStart &&
+    new Date(task.due_date) < weekEnd
+  ).length;
+  const overdueCount = tasks.filter(task =>
+    !task.is_completed && task.due_date &&
+    new Date(task.due_date) < now
+  ).length;
+  const noDueDateCount = tasks.filter(task => !task.is_completed && !task.due_date).length;
+  const highPriorityCount = tasks.filter(task =>
+    !task.is_completed && (task.priority === 'high' || task.priority === 'urgent')
+  ).length;
+
+  return (
+    <div className="space-y-6">
+      {/* WebSocket connection indicator */}
+      <div className="flex items-center justify-between">
+        <div className="flex items-center gap-2">
+          <div
+            className={`w-2 h-2 rounded-full ${
+              wsConnected ? 'bg-green-500' : 'bg-gray-400'
+            }`}
+          />
+          <span className="text-sm text-gray-600 dark:text-gray-400">
+            {wsConnected ? 'Real-time updates active' : 'Connecting...'}
+          </span>
+        </div>
+      </div>
+
+      {/* Search Bar */}
+      <SearchBar
+        onSearch={setSearchQuery}
+        placeholder="Search tasks by title, description, or tags..."
+      />
+
+      {/* Modern Filter Cards */}
+      <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-4">
+        <h3 className="text-sm font-semibold text-gray-700 dark:text-gray-300 mb-3 flex items-center gap-2">
+          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 4a1 1 0 011-1h16a1 1 0 011 1v2.586a1 1 0 01-.293.707l-6.414 6.414a1 1 0 00-.293.707V17l-4 4v-6.586a1 1 0 00-.293-.707L3.293 7.293A1 1 0 013 6.586V4z" />
+          </svg>
+          Quick Filters
+        </h3>
+        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2">
+          {/* All Tasks */}
           <button
-            onClick={fetchTasks}
-            className="px-6 py-2.5 bg-gradient-to-r from-blue-500 to-purple-600 text-white font-medium rounded-lg hover:from-blue-600 hover:to-purple-700 transition-all duration-200 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2"
+            onClick={() => setFilterStatus('all')}
+            className={`group relative overflow-hidden rounded-lg p-3 transition-all duration-200 ${
+              filterStatus === 'all'
+                ? 'bg-gradient-to-br from-blue-500 to-blue-600 text-white shadow-lg scale-105'
+                : 'bg-gray-50 dark:bg-gray-700/50 hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300'
+            }`}
           >
-            Try Again
+            <div className="flex flex-col items-center gap-1">
+              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 12h16M4 18h16" />
+              </svg>
+              <span className="text-xs font-medium">All</span>
+              <span className={`text-lg font-bold ${filterStatus === 'all' ? 'text-white' : 'text-blue-600 dark:text-blue-400'}`}>
+                {allCount}
+              </span>
+            </div>
+          </button>
+
+          {/* Active Tasks */}
+          <button
+            onClick={() => setFilterStatus('active')}
+            className={`group relative overflow-hidden rounded-lg p-3 transition-all duration-200 ${
+              filterStatus === 'active'
+                ? 'bg-gradient-to-br from-green-500 to-green-600 text-white shadow-lg scale-105'
+                : 'bg-gray-50 dark:bg-gray-700/50 hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300'
+            }`}
+          >
+            <div className="flex flex-col items-center gap-1">
+              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
+              </svg>
+              <span className="text-xs font-medium">Active</span>
+              <span className={`text-lg font-bold ${filterStatus === 'active' ? 'text-white' : 'text-green-600 dark:text-green-400'}`}>
+                {activeCount}
+              </span>
+            </div>
+          </button>
+
+          {/* Completed Tasks */}
+          <button
+            onClick={() => setFilterStatus('completed')}
+            className={`group relative overflow-hidden rounded-lg p-3 transition-all duration-200 ${
+              filterStatus === 'completed'
+                ? 'bg-gradient-to-br from-purple-500 to-purple-600 text-white shadow-lg scale-105'
+                : 'bg-gray-50 dark:bg-gray-700/50 hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300'
+            }`}
+          >
+            <div className="flex flex-col items-center gap-1">
+              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
+              </svg>
+              <span className="text-xs font-medium">Done</span>
+              <span className={`text-lg font-bold ${filterStatus === 'completed' ? 'text-white' : 'text-purple-600 dark:text-purple-400'}`}>
+                {completedCount}
+              </span>
+            </div>
+          </button>
+
+          {/* Due Today */}
+          <button
+            onClick={() => setFilterStatus('today')}
+            className={`group relative overflow-hidden rounded-lg p-3 transition-all duration-200 ${
+              filterStatus === 'today'
+                ? 'bg-gradient-to-br from-orange-500 to-orange-600 text-white shadow-lg scale-105'
+                : 'bg-gray-50 dark:bg-gray-700/50 hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300'
+            }`}
+          >
+            <div className="flex flex-col items-center gap-1">
+              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
+              </svg>
+              <span className="text-xs font-medium">Today</span>
+              <span className={`text-lg font-bold ${filterStatus === 'today' ? 'text-white' : 'text-orange-600 dark:text-orange-400'}`}>
+                {todayCount}
+              </span>
+            </div>
+          </button>
+
+          {/* Due This Week */}
+          <button
+            onClick={() => setFilterStatus('week')}
+            className={`group relative overflow-hidden rounded-lg p-3 transition-all duration-200 ${
+              filterStatus === 'week'
+                ? 'bg-gradient-to-br from-cyan-500 to-cyan-600 text-white shadow-lg scale-105'
+                : 'bg-gray-50 dark:bg-gray-700/50 hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300'
+            }`}
+          >
+            <div className="flex flex-col items-center gap-1">
+              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
+              </svg>
+              <span className="text-xs font-medium">Week</span>
+              <span className={`text-lg font-bold ${filterStatus === 'week' ? 'text-white' : 'text-cyan-600 dark:text-cyan-400'}`}>
+                {weekCount}
+              </span>
+            </div>
+          </button>
+
+          {/* Overdue */}
+          <button
+            onClick={() => setFilterStatus('overdue')}
+            className={`group relative overflow-hidden rounded-lg p-3 transition-all duration-200 ${
+              filterStatus === 'overdue'
+                ? 'bg-gradient-to-br from-red-500 to-red-600 text-white shadow-lg scale-105'
+                : 'bg-gray-50 dark:bg-gray-700/50 hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300'
+            }`}
+          >
+            <div className="flex flex-col items-center gap-1">
+              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+              </svg>
+              <span className="text-xs font-medium">Overdue</span>
+              <span className={`text-lg font-bold ${filterStatus === 'overdue' ? 'text-white' : 'text-red-600 dark:text-red-400'}`}>
+                {overdueCount}
+              </span>
+            </div>
+          </button>
+
+          {/* No Due Date */}
+          <button
+            onClick={() => setFilterStatus('no-due-date')}
+            className={`group relative overflow-hidden rounded-lg p-3 transition-all duration-200 ${
+              filterStatus === 'no-due-date'
+                ? 'bg-gradient-to-br from-gray-500 to-gray-600 text-white shadow-lg scale-105'
+                : 'bg-gray-50 dark:bg-gray-700/50 hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300'
+            }`}
+          >
+            <div className="flex flex-col items-center gap-1">
+              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+              </svg>
+              <span className="text-xs font-medium">No Date</span>
+              <span className={`text-lg font-bold ${filterStatus === 'no-due-date' ? 'text-white' : 'text-gray-600 dark:text-gray-400'}`}>
+                {noDueDateCount}
+              </span>
+            </div>
+          </button>
+
+          {/* High Priority */}
+          <button
+            onClick={() => setFilterStatus('high-priority')}
+            className={`group relative overflow-hidden rounded-lg p-3 transition-all duration-200 ${
+              filterStatus === 'high-priority'
+                ? 'bg-gradient-to-br from-pink-500 to-pink-600 text-white shadow-lg scale-105'
+                : 'bg-gray-50 dark:bg-gray-700/50 hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300'
+            }`}
+          >
+            <div className="flex flex-col items-center gap-1">
+              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+              </svg>
+              <span className="text-xs font-medium">Priority</span>
+              <span className={`text-lg font-bold ${filterStatus === 'high-priority' ? 'text-white' : 'text-pink-600 dark:text-pink-400'}`}>
+                {highPriorityCount}
+              </span>
+            </div>
           </button>
         </div>
       </div>
-    );
-  }
 
-  // Empty state
-  if (tasks.length === 0) {
-    return (
-      <div className="w-full bg-white/80 dark:bg-gray-800/80 backdrop-blur-sm rounded-xl p-12 border border-gray-200/50 dark:border-gray-700/50">
-        <div className="text-center max-w-md mx-auto">
-          {/* Animated icon */}
-          <div className="relative inline-flex items-center justify-center w-24 h-24 mb-6">
-            <div className="absolute inset-0 bg-gradient-to-br from-blue-500 to-purple-600 rounded-full opacity-10 animate-pulse"></div>
-            <div className="relative w-20 h-20 rounded-full bg-gradient-to-br from-blue-500 to-purple-600 flex items-center justify-center shadow-lg">
-              <svg
-                className="w-10 h-10 text-white"
-                fill="none"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth="2"
-                viewBox="0 0 24 24"
-                stroke="currentColor"
-              >
-                <path d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4"></path>
-              </svg>
-            </div>
-          </div>
-
-          <h3 className="text-2xl font-bold text-gray-900 dark:text-white mb-3">
-            Your task list is empty
-          </h3>
-          <p className="text-gray-600 dark:text-gray-300 mb-6 leading-relaxed">
-            Start organizing your day by creating your first task. Use the chat below to add tasks with natural language!
-          </p>
-
-          {/* Quick tips */}
-          <div className="bg-gradient-to-r from-blue-50 to-purple-50 dark:from-blue-900/20 dark:to-purple-900/20 rounded-lg p-4 border border-blue-100 dark:border-blue-800/50">
-            <p className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">💡 Quick tips:</p>
-            <ul className="text-xs text-gray-600 dark:text-gray-400 space-y-1 text-left">
-              <li>• Try: "Add task to buy groceries tomorrow"</li>
-              <li>• Try: "Create urgent task for project deadline"</li>
-              <li>• Try: "Show my productivity stats"</li>
-            </ul>
-          </div>
-        </div>
+      {/* Advanced Filters and Sort Controls */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <FilterControls onFilterChange={setFilters} />
+        <SortControls onSortChange={setSortOptions} />
       </div>
-    );
-  }
 
-  // Task list with filters
-  return (
-    <div className="w-full space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
-          <h2 className="text-3xl font-bold bg-gradient-to-r from-blue-600 to-purple-600 dark:from-blue-400 dark:to-purple-400 bg-clip-text text-transparent">
-            Your Tasks
-          </h2>
-          <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
-            Manage your tasks with AI-powered features
-          </p>
-        </div>
-        <button
-          onClick={fetchTasks}
-          className="p-2.5 text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-gray-800 rounded-lg transition-all duration-200 focus:outline-none focus:ring-2 focus:ring-blue-500"
-          aria-label="Refresh tasks"
-          title="Refresh tasks"
-        >
+      {/* Task list - 2 columns grid */}
+      {filteredAndSortedTasks.length === 0 ? (
+        <div className="text-center py-12 bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700">
           <svg
-            className="w-5 h-5"
+            className="w-16 h-16 mx-auto text-gray-400 dark:text-gray-600 mb-4"
             fill="none"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            strokeWidth="2"
-            viewBox="0 0 24 24"
             stroke="currentColor"
+            viewBox="0 0 24 24"
           >
-            <path d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
+            <path
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              strokeWidth={2}
+              d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2"
+            />
           </svg>
-        </button>
-      </div>
-
-      {/* Task Filters */}
-      <TaskFilters
-        searchQuery={searchQuery}
-        onSearchChange={setSearchQuery}
-        filterStatus={filterStatus}
-        onFilterChange={setFilterStatus}
-        taskCounts={taskCounts}
-      />
-
-      {/* Filtered results info */}
-      {filteredTasks.length === 0 && (searchQuery || filterStatus !== 'all') ? (
-        <div className="w-full bg-white/80 dark:bg-gray-800/80 backdrop-blur-sm rounded-xl p-8 border border-gray-200/50 dark:border-gray-700/50">
-          <div className="text-center">
-            <div className="inline-flex items-center justify-center w-16 h-16 rounded-full bg-gray-100 dark:bg-gray-800 mb-4">
-              <svg
-                className="w-8 h-8 text-gray-600 dark:text-gray-400"
-                fill="none"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth="2"
-                viewBox="0 0 24 24"
-                stroke="currentColor"
-              >
-                <path d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path>
-              </svg>
-            </div>
-            <h3 className="text-lg font-semibold text-gray-900 dark:text-white mb-2">
-              No tasks found
-            </h3>
-            <p className="text-gray-600 dark:text-gray-300">
-              Try adjusting your search or filters
-            </p>
-          </div>
+          <p className="text-gray-500 dark:text-gray-400 text-lg">
+            {searchQuery || filterStatus !== 'all' || Object.keys(filters).length > 0
+              ? 'No tasks match your filters'
+              : 'No tasks yet. Create your first task!'}
+          </p>
         </div>
       ) : (
-        <>
-          {/* Results count */}
-          <div className="flex items-center gap-2 text-sm">
-            <span className="px-3 py-1.5 bg-white/80 dark:bg-gray-800/80 backdrop-blur-sm rounded-lg font-medium text-gray-700 dark:text-gray-300 border border-gray-200/50 dark:border-gray-700/50">
-              {filteredTasks.length} of {tasks.length} {tasks.length === 1 ? 'task' : 'tasks'}
-            </span>
-          </div>
-
-          {/* Task Grid - Responsive layout with animation */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 animate-fade-in">
-            {filteredTasks.map((task, index) => (
-              <div
-                key={task.id}
-                style={{
-                  animationDelay: `${index * 50}ms`,
-                  animationFillMode: 'backwards'
-                }}
-                className="animate-slide-up"
-              >
-                <TaskItem
-                  task={task}
-                  onTaskUpdated={handleTaskUpdated}
-                  onTaskDeleted={handleTaskDeleted}
-                />
-              </div>
-            ))}
-          </div>
-        </>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {filteredAndSortedTasks.map((task) => (
+            <TaskItem
+              key={task.id}
+              task={task}
+              onTaskUpdated={handleTaskUpdated}
+              onTaskDeleted={handleTaskDeleted}
+            />
+          ))}
+        </div>
       )}
+
+      {/* Task count */}
+      <div className="text-sm text-gray-600 dark:text-gray-400 text-center py-2">
+        Showing {filteredAndSortedTasks.length} of {tasks.length} {tasks.length === 1 ? 'task' : 'tasks'}
+        {(searchQuery || filterStatus !== 'all' || Object.keys(filters).length > 0) && ' (filtered)'}
+      </div>
     </div>
   );
 }

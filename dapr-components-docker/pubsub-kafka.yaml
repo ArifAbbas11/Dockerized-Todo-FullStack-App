@@ -1,0 +1,16 @@
+apiVersion: dapr.io/v1alpha1
+kind: Component
+metadata:
+  name: pubsub-kafka
+spec:
+  type: pubsub.kafka
+  version: v1
+  metadata:
+    - name: brokers
+      value: "redpanda:29092"
+    - name: authType
+      value: "none"
+    - name: consumerGroup
+      value: "phase5-group-v2"
+    - name: initialOffset
+      value: "oldest"

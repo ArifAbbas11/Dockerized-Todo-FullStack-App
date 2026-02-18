@@ -1,0 +1,90 @@
+# Dapr Component: Redis State Store
+
+**Component Type**: state.redis
+**Component Name**: statestore-redis
+**Purpose**: Distributed state management for services
+
+## Configuration (Local - Redis in Minikube)
+
+```yaml
+apiVersion: dapr.io/v1alpha1
+kind: Component
+metadata:
+  name: statestore-redis
+  namespace: default
+spec:
+  type: state.redis
+  version: v1
+  metadata:
+  - name: redisHost
+    value: "redis:6379"
+  - name: redisPassword
+    value: ""
+  - name: actorStateStore
+    value: "true"
+  - name: keyPrefix
+    value: "todo-app"
+```
+
+## Configuration (Production - OKE with OCI Cache)
+
+```yaml
+apiVersion: dapr.io/v1alpha1
+kind: Component
+metadata:
+  name: statestore-redis
+  namespace: default
+spec:
+  type: state.redis
+  version: v1
+  metadata:
+  - name: redisHost
+    value: "redis.example.oci.oraclecloud.com:6379"
+  - name: redisPassword
+    secretKeyRef:
+      name: redis-secrets
+      key: password
+  - name: enableTLS
+    value: "true"
+  - name: actorStateStore
+    value: "true"
+  - name: keyPrefix
+    value: "todo-app"
+```
+
+## Usage
+
+### Saving State (HTTP API)
+
+```bash
+curl -X POST http://localhost:3500/v1.0/state/statestore-redis \
+  -H "Content-Type: application/json" \
+  -d '[
+    {
+      "key": "user:123:session",
+      "value": {
+        "user_id": "123",
+        "last_active": "2026-02-12T10:30:00Z"
+      }
+    }
+  ]'
+```
+
+### Retrieving State (HTTP API)
+
+```bash
+curl http://localhost:3500/v1.0/state/statestore-redis/user:123:session
+```
+
+### Deleting State (HTTP API)
+
+```bash
+curl -X DELETE http://localhost:3500/v1.0/state/statestore-redis/user:123:session
+```
+
+## Use Cases
+
+- **websocket-service**: Store active WebSocket connections and user sessions
+- **chat-api**: Cache conversation context for performance
+- **notification-service**: Track reminder delivery status
+- **recurring-service**: Cache next occurrence calculations

@@ -1,0 +1,16 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "todo-app.fullname" . }}-notification-service
+  labels:
+    app: notification-service
+    {{- include "todo-app.labels" . | nindent 4 }}
+spec:
+  type: {{ .Values.notificationService.service.type }}
+  ports:
+  - port: {{ .Values.notificationService.service.port }}
+    targetPort: {{ .Values.notificationService.service.targetPort }}
+    protocol: TCP
+    name: http
+  selector:
+    app: notification-service

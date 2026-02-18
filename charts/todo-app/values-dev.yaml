@@ -1,0 +1,172 @@
+# Development environment values for todo-app
+# Override default values for local development with Minikube
+
+# Global settings
+global:
+  environment: development
+
+# PostgreSQL configuration (enabled for local development)
+postgres:
+  enabled: true
+  database: todo
+  username: postgres
+  password: postgres
+
+# Frontend configuration
+frontend:
+  replicaCount: 1
+
+  image:
+    repository: todo-frontend
+    tag: latest
+    pullPolicy: Never  # Use local images in Minikube
+
+  resources:
+    limits:
+      cpu: 300m
+      memory: 256Mi
+    requests:
+      cpu: 100m
+      memory: 128Mi
+
+  env:
+    - name: NODE_ENV
+      value: "development"
+    - name: NEXT_TELEMETRY_DISABLED
+      value: "1"
+    - name: NEXT_PUBLIC_API_URL
+      value: "http://localhost:8000"
+
+# Backend configuration
+backend:
+  replicaCount: 1
+
+  image:
+    repository: todo-backend
+    tag: latest
+    pullPolicy: Never  # Use local images in Minikube
+
+  resources:
+    limits:
+      cpu: 300m
+      memory: 256Mi
+    requests:
+      cpu: 100m
+      memory: 128Mi
+
+  env:
+    - name: ENVIRONMENT
+      value: "development"
+    - name: LOG_LEVEL
+      value: "DEBUG"
+    - name: CORS_ORIGINS
+      value: "http://localhost:3000,http://todo-app.local"
+
+# Ingress configuration for local development
+ingress:
+  enabled: true
+  className: ""
+  annotations:
+    nginx.ingress.kubernetes.io/rewrite-target: /
+  hosts:
+    - host: todo-app.local
+      paths:
+        - path: /
+          pathType: Prefix
+          service: frontend
+        - path: /api
+          pathType: Prefix
+          service: backend
+
+# Disable autoscaling in development
+autoscaling:
+  enabled: false
+
+# Disable pod disruption budget in development
+podDisruptionBudget:
+  enabled: false
+
+# Microservices configuration for development
+chatApi:
+  replicaCount: 1
+  image:
+    repository: todo-chat-api
+    tag: latest
+    pullPolicy: Never
+  resources:
+    limits:
+      cpu: 300m
+      memory: 256Mi
+    requests:
+      cpu: 100m
+      memory: 128Mi
+
+taskService:
+  replicaCount: 1
+  image:
+    repository: todo-task-service
+    tag: latest
+    pullPolicy: Never
+  resources:
+    limits:
+      cpu: 300m
+      memory: 256Mi
+    requests:
+      cpu: 100m
+      memory: 128Mi
+
+recurringService:
+  replicaCount: 1
+  image:
+    repository: todo-recurring-service
+    tag: latest
+    pullPolicy: Never
+  resources:
+    limits:
+      cpu: 200m
+      memory: 128Mi
+    requests:
+      cpu: 50m
+      memory: 64Mi
+
+notificationService:
+  replicaCount: 1
+  image:
+    repository: todo-notification-service
+    tag: latest
+    pullPolicy: Never
+  resources:
+    limits:
+      cpu: 200m
+      memory: 128Mi
+    requests:
+      cpu: 50m
+      memory: 64Mi
+
+auditService:
+  replicaCount: 1
+  image:
+    repository: todo-audit-service
+    tag: latest
+    pullPolicy: Never
+  resources:
+    limits:
+      cpu: 200m
+      memory: 128Mi
+    requests:
+      cpu: 50m
+      memory: 64Mi
+
+websocketService:
+  replicaCount: 1
+  image:
+    repository: todo-websocket-service
+    tag: latest
+    pullPolicy: Never
+  resources:
+    limits:
+      cpu: 200m
+      memory: 128Mi
+    requests:
+      cpu: 50m
+      memory: 64Mi

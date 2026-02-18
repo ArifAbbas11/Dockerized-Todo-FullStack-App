@@ -1,13 +1,31 @@
-# 🚀 Todo Full-Stack Chatbot App
+# 🚀 Todo Chatbot Platform - Phase V: Event-Driven Microservices
 
-A modern, AI-powered todo application with natural language task management, built with Next.js, FastAPI, and Groq LLM.
+A production-ready, cloud-native todo application with AI chatbot, built using event-driven microservices architecture, Kafka, Dapr, and Kubernetes.
 
-![Next.js](https://img.shields.io/badge/Next.js-16.1.2-black)
-![FastAPI](https://img.shields.io/badge/FastAPI-0.109+-green)
-![PostgreSQL](https://img.shields.io/badge/PostgreSQL-Neon-blue)
-![Groq](https://img.shields.io/badge/Groq-LLM-orange)
+[![CI/CD](https://img.shields.io/badge/CI%2FCD-GitHub%20Actions-blue)](https://github.com/your-org/todo-app/actions)
+[![Next.js](https://img.shields.io/badge/Next.js-16.1.2-black)](https://nextjs.org/)
+[![FastAPI](https://img.shields.io/badge/FastAPI-0.109+-green)](https://fastapi.tiangolo.com/)
+[![Kubernetes](https://img.shields.io/badge/Kubernetes-1.25+-blue)](https://kubernetes.io/)
+[![Dapr](https://img.shields.io/badge/Dapr-1.12+-purple)](https://dapr.io/)
+[![Kafka](https://img.shields.io/badge/Kafka-Event%20Streaming-black)](https://kafka.apache.org/)
+[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-Neon-blue)](https://neon.tech/)
+[![Groq](https://img.shields.io/badge/Groq-LLM-orange)](https://groq.com/)
 
 ## ✨ Features
+
+### 🎯 Phase V: Event-Driven Microservices Architecture
+
+This is a **Phase V** implementation demonstrating production-ready cloud-native patterns:
+
+**Infrastructure Features**:
+- ✅ **Event-Driven Architecture** - Kafka-based asynchronous communication between services
+- ✅ **Microservices** - 6 independent, scalable services (chat-api, task-service, recurring-service, notification-service, audit-service, websocket-service)
+- ✅ **Dapr Runtime Abstraction** - Infrastructure portability (swap Kafka/Redis without code changes)
+- ✅ **Kubernetes Deployment** - Local (Minikube) and cloud (Oracle Kubernetes Engine)
+- ✅ **Horizontal Pod Autoscaling** - Scales 2-10 replicas based on CPU/memory (70% target)
+- ✅ **CI/CD Automation** - GitHub Actions for automated build, test, and deployment
+- ✅ **Comprehensive Observability** - Structured logging, Prometheus metrics, distributed tracing
+- ✅ **Production Security** - Non-root containers, TLS, secrets management, vulnerability scanning
 
 ### 🤖 AI-Powered Chatbot
 - **Natural Language Task Management**: Create, complete, and delete tasks using conversational commands

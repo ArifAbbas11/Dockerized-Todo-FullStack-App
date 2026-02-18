@@ -18,6 +18,14 @@ interface EditTaskModalProps {
   onTaskUpdated: (task: Task) => void;
 }
 
+const PRIORITY_OPTIONS = [
+  { value: '', label: 'No priority' },
+  { value: 'low', label: 'Low' },
+  { value: 'medium', label: 'Medium' },
+  { value: 'high', label: 'High' },
+  { value: 'urgent', label: 'Urgent' }
+];
+
 export default function EditTaskModal({
   task,
   isOpen,
@@ -27,6 +35,10 @@ export default function EditTaskModal({
   const { success, error: showErrorToast } = useToast();
   const [title, setTitle] = useState(task.title);
   const [description, setDescription] = useState(task.description || '');
+  const [dueDate, setDueDate] = useState('');
+  const [priority, setPriority] = useState<'low' | 'medium' | 'high' | 'urgent' | ''>(task.priority || '');
+  const [category, setCategory] = useState(task.category || '');
+  const [tags, setTags] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string>('');
   const [validationError, setValidationError] = useState<string>('');
@@ -41,6 +53,23 @@ export default function EditTaskModal({
     if (isOpen) {
       setTitle(task.title);
       setDescription(task.description || '');
+      setPriority(task.priority || '');
+      setCategory(task.category || '');
+      setTags(task.tags ? task.tags.join(', ') : '');
+
+      // Format due date for datetime-local input
+      if (task.due_date) {
+        const date = new Date(task.due_date);
+        const year = date.getFullYear();
+        const month = String(date.getMonth() + 1).padStart(2, '0');
+        const day = String(date.getDate()).padStart(2, '0');
+        const hours = String(date.getHours()).padStart(2, '0');
+        const minutes = String(date.getMinutes()).padStart(2, '0');
+        setDueDate(`${year}-${month}-${day}T${hours}:${minutes}`);
+      } else {
+        setDueDate('');
+      }
+
       setError('');
       setValidationError('');
 
@@ -120,6 +149,20 @@ export default function EditTaskModal({
       return false;
     }
 
+    if (category.trim().length > 100) {
+      setValidationError('Category must be 100 characters or less');
+      return false;
+    }
+
+    // Validate tags (max 10)
+    if (tags.trim()) {
+      const tagArray = tags.split(',').map(t => t.trim()).filter(t => t);
+      if (tagArray.length > 10) {
+        setValidationError('Maximum 10 tags allowed');
+        return false;
+      }
+    }
+
     return true;
   };
 
@@ -141,6 +184,34 @@ export default function EditTaskModal({
         title: title.trim(),
         description: description.trim() || undefined,
       };
+
+      // Add due date if provided
+      if (dueDate) {
+        updateData.due_date = new Date(dueDate).toISOString();
+      } else {
+        updateData.due_date = null;
+      }
+
+      // Add priority if provided
+      if (priority !== '') {
+        updateData.priority = priority;
+      } else {
+        updateData.priority = null;
+      }
+
+      // Add category if provided
+      if (category.trim()) {
+        updateData.category = category.trim();
+      } else {
+        updateData.category = null;
+      }
+
+      // Add tags if provided
+      if (tags.trim()) {
+        updateData.tags = tags.split(',').map(t => t.trim()).filter(t => t);
+      } else {
+        updateData.tags = [];
+      }
 
       const response = await tasksApi.updateTask(task.id, updateData);
 
@@ -284,6 +355,92 @@ export default function EditTaskModal({
             />
             <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
               {description.length}/1000 characters
+            </p>
+          </div>
+
+          {/* Due Date and Priority Row */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {/* Due Date */}
+            <div>
+              <label
+                htmlFor="edit-task-due-date"
+                className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2"
+              >
+                Due Date
+              </label>
+              <input
+                id="edit-task-due-date"
+                type="datetime-local"
+                value={dueDate}
+                onChange={(e) => setDueDate(e.target.value)}
+                disabled={isSubmitting}
+                className="w-full px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 dark:bg-gray-700 dark:text-white disabled:opacity-50 disabled:cursor-not-allowed"
+              />
+            </div>
+
+            {/* Priority */}
+            <div>
+              <label
+                htmlFor="edit-task-priority"
+                className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2"
+              >
+                Priority
+              </label>
+              <select
+                id="edit-task-priority"
+                value={priority}
+                onChange={(e) => setPriority(e.target.value as '' | 'low' | 'medium' | 'high' | 'urgent')}
+                disabled={isSubmitting}
+                className="w-full px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 dark:bg-gray-700 dark:text-white disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                {PRIORITY_OPTIONS.map(option => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {/* Category Field */}
+          <div>
+            <label
+              htmlFor="edit-task-category"
+              className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2"
+            >
+              Category
+            </label>
+            <input
+              id="edit-task-category"
+              type="text"
+              value={category}
+              onChange={(e) => setCategory(e.target.value)}
+              disabled={isSubmitting}
+              className="w-full px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 dark:bg-gray-700 dark:text-white disabled:opacity-50 disabled:cursor-not-allowed"
+              placeholder="e.g., Work, Personal, Shopping"
+              maxLength={100}
+            />
+          </div>
+
+          {/* Tags Field */}
+          <div>
+            <label
+              htmlFor="edit-task-tags"
+              className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2"
+            >
+              Tags
+            </label>
+            <input
+              id="edit-task-tags"
+              type="text"
+              value={tags}
+              onChange={(e) => setTags(e.target.value)}
+              disabled={isSubmitting}
+              className="w-full px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 dark:bg-gray-700 dark:text-white disabled:opacity-50 disabled:cursor-not-allowed"
+              placeholder="Enter tags separated by commas (e.g., urgent, work, important)"
+            />
+            <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              Separate tags with commas (max 10 tags)
             </p>
           </div>
 

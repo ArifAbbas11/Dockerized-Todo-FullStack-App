@@ -251,19 +251,19 @@
 
 ### Implementation for User Story 6
 
-- [ ] T126 [P] [US6] Implement structured JSON logging in all services (already done in T015)
-- [ ] T127 [P] [US6] Add correlation IDs to all logs in services/*/src/middleware/correlation.py
-- [ ] T128 [P] [US6] Implement Prometheus metrics endpoint in services/*/src/api/metrics.py
-- [ ] T129 [P] [US6] Add request count metrics to all endpoints
-- [ ] T130 [P] [US6] Add request latency metrics to all endpoints
-- [ ] T131 [P] [US6] Add error rate metrics to all endpoints
-- [ ] T132 [P] [US6] Add custom business metrics (tasks created, events published, etc.)
-- [ ] T133 [P] [US6] Implement health check logic in services/*/src/api/health.py (already done in T014)
-- [ ] T134 [P] [US6] Add database connectivity check to health endpoint
-- [ ] T135 [P] [US6] Add Kafka connectivity check to health endpoint
-- [ ] T136 [US6] Configure liveness probes to call /health endpoint (already done in T083)
-- [ ] T137 [US6] Configure readiness probes to call /health endpoint (already done in T084)
-- [ ] T138 [US6] Create troubleshooting guide in docs/troubleshooting.md
+- [X] T126 [P] [US6] Implement structured JSON logging in all services (already done in T015)
+- [X] T127 [P] [US6] Add correlation IDs to all logs in services/*/src/middleware/correlation.py
+- [X] T128 [P] [US6] Implement Prometheus metrics endpoint in services/*/src/api/metrics.py
+- [X] T129 [P] [US6] Add request count metrics to all endpoints
+- [X] T130 [P] [US6] Add request latency metrics to all endpoints
+- [X] T131 [P] [US6] Add error rate metrics to all endpoints
+- [X] T132 [P] [US6] Add custom business metrics (tasks created, events published, etc.)
+- [X] T133 [P] [US6] Implement health check logic in services/*/src/api/health.py (already done in T014)
+- [X] T134 [P] [US6] Add database connectivity check to health endpoint
+- [X] T135 [P] [US6] Add Kafka connectivity check to health endpoint
+- [X] T136 [US6] Configure liveness probes to call /health endpoint (already done in T083)
+- [X] T137 [US6] Configure readiness probes to call /health endpoint (already done in T084)
+- [X] T138 [US6] Create troubleshooting guide in docs/troubleshooting.md
 - [ ] T139 [US6] Test log accessibility via kubectl logs
 - [ ] T140 [US6] Test metrics endpoint accessibility
 - [ ] T141 [US6] Test health probe behavior during failures

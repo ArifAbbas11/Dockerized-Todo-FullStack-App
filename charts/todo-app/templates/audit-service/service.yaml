@@ -1,0 +1,16 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "todo-app.fullname" . }}-audit-service
+  labels:
+    app: audit-service
+    {{- include "todo-app.labels" . | nindent 4 }}
+spec:
+  type: {{ .Values.auditService.service.type }}
+  ports:
+  - port: {{ .Values.auditService.service.port }}
+    targetPort: {{ .Values.auditService.service.targetPort }}
+    protocol: TCP
+    name: http
+  selector:
+    app: audit-service

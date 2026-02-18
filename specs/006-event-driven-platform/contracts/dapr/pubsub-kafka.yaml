@@ -1,0 +1,116 @@
+# Dapr Component: Kafka Pub/Sub
+
+**Component Type**: pubsub.kafka
+**Component Name**: pubsub-kafka
+**Purpose**: Event streaming via Kafka/Redpanda
+
+## Configuration (Local - Redpanda)
+
+```yaml
+apiVersion: dapr.io/v1alpha1
+kind: Component
+metadata:
+  name: pubsub-kafka
+  namespace: default
+spec:
+  type: pubsub.kafka
+  version: v1
+  metadata:
+  - name: brokers
+    value: "redpanda:9092"
+  - name: consumerGroup
+    value: "todo-app"
+  - name: clientId
+    value: "todo-app"
+  - name: authType
+    value: "none"
+  - name: maxMessageBytes
+    value: "1024000"
+  - name: consumeRetryInterval
+    value: "200ms"
+  - name: version
+    value: "2.0.0"
+```
+
+## Configuration (Production - OKE with Oracle Streaming)
+
+```yaml
+apiVersion: dapr.io/v1alpha1
+kind: Component
+metadata:
+  name: pubsub-kafka
+  namespace: default
+spec:
+  type: pubsub.kafka
+  version: v1
+  metadata:
+  - name: brokers
+    value: "cell-1.streaming.us-ashburn-1.oci.oraclecloud.com:9092"
+  - name: consumerGroup
+    value: "todo-app"
+  - name: clientId
+    value: "todo-app"
+  - name: authType
+    value: "oidc"
+  - name: oidcTokenEndpoint
+    secretKeyRef:
+      name: kafka-secrets
+      key: oidcTokenEndpoint
+  - name: oidcClientID
+    secretKeyRef:
+      name: kafka-secrets
+      key: oidcClientID
+  - name: oidcClientSecret
+    secretKeyRef:
+      name: kafka-secrets
+      key: oidcClientSecret
+  - name: oidcScopes
+    value: "openid"
+  - name: maxMessageBytes
+    value: "1024000"
+  - name: consumeRetryInterval
+    value: "200ms"
+  - name: version
+    value: "2.0.0"
+```
+
+## Topics
+
+- `task-events`: All task mutations (task.created, task.updated, task.completed, task.deleted)
+- `reminders`: Reminder events (reminder.scheduled, reminder.sent)
+- `recurrence`: Recurring task events (recurrence.generated)
+
+## Usage
+
+### Publishing Events (HTTP API)
+
+```bash
+curl -X POST http://localhost:3500/v1.0/publish/pubsub-kafka/task-events \
+  -H "Content-Type: application/json" \
+  -d '{
+    "event_id": "550e8400-e29b-41d4-a716-446655440000",
+    "event_type": "task.created",
+    "user_id": "123e4567-e89b-12d3-a456-426614174000",
+    "timestamp": "2026-02-12T10:30:00Z",
+    "payload": {
+      "task_id": "789e0123-e45b-67c8-d901-234567890abc",
+      "title": "Buy groceries"
+    }
+  }'
+```
+
+### Subscribing to Events (HTTP API)
+
+Services expose `/dapr/subscribe` endpoint that returns subscription configuration:
+
+```json
+[
+  {
+    "pubsubname": "pubsub-kafka",
+    "topic": "task-events",
+    "route": "/events/task"
+  }
+]
+```
+
+Dapr calls the service's `/events/task` endpoint when events arrive.

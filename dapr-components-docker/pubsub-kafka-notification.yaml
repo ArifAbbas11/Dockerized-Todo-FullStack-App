@@ -1,0 +1,18 @@
+apiVersion: dapr.io/v1alpha1
+kind: Component
+metadata:
+  name: pubsub-kafka-notification
+spec:
+  type: pubsub.kafka
+  version: v1
+  metadata:
+    - name: brokers
+      value: "redpanda:29092"
+    - name: authType
+      value: "none"
+    - name: consumerGroup
+      value: "notification-service-group"
+    - name: initialOffset
+      value: "oldest"
+scopes:
+  - notification-service

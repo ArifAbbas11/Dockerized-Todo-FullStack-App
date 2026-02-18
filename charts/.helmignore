@@ -1,0 +1,41 @@
+# Patterns to exclude when packaging Helm charts
+
+# Version control
+.git/
+.gitignore
+
+# CI/CD
+.github/
+.gitlab-ci.yml
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Documentation (keep Chart.yaml and values.yaml)
+*.md
+!Chart.yaml
+!values*.yaml
+
+# Temporary files
+*.tmp
+*.temp
+.cache/
+
+# Logs
+*.log
+logs/
+
+# Testing
+tests/
+.pytest_cache/
+coverage/
+
+# Development files
+.env
+.env.*
+*.env
+.DS_Store
+Thumbs.db

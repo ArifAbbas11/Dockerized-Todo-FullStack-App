@@ -8,20 +8,72 @@
 import { useEffect, useState, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { isAuthenticated } from '@/lib/auth';
-import CreateTaskForm from '@/components/tasks/CreateTaskForm';
+import TaskForm from '@/components/tasks/TaskForm';
 import TaskList from '@/components/tasks/TaskList';
 import type { Task } from '@/lib/types';
+import { useWebSocket } from '@/lib/websocket';
+import { requestNotificationPermission, showNotification, areNotificationsEnabled } from '@/lib/notifications';
 
 export default function TasksPage() {
   const router = useRouter();
   const [refreshTrigger, setRefreshTrigger] = useState(0);
   const [isMounted, setIsMounted] = useState(false);
+  const [isRefreshing, setIsRefreshing] = useState(false);
   const taskListRef = useRef<HTMLDivElement>(null);
 
   // Track when component has mounted (client-side only)
   useEffect(() => {
     setIsMounted(true);
   }, []);
+
+  // Request notification permission on mount
+  useEffect(() => {
+    if (isMounted) {
+      requestNotificationPermission().then((permission) => {
+        if (permission === 'granted') {
+          console.log('Browser notifications enabled');
+        } else {
+          console.warn('Browser notifications denied');
+        }
+      });
+    }
+  }, [isMounted]);
+
+  // WebSocket connection for real-time updates and notifications
+  useWebSocket({
+    enabled: isMounted && isAuthenticated(),
+    onMessage: (message) => {
+      console.log('WebSocket message received:', message);
+
+      // Handle notification messages
+      if (message.type === 'notification' && message.data) {
+        const { title, message: body, data } = message.data;
+
+        // Show browser notification
+        if (areNotificationsEnabled()) {
+          showNotification({
+            title: title || 'Task Reminder',
+            body: body || 'You have a task reminder',
+            data: data,
+          });
+        }
+
+        // Also refresh task list
+        setRefreshTrigger((prev) => prev + 1);
+      }
+
+      // Handle task events
+      if (message.type === 'task_event') {
+        setRefreshTrigger((prev) => prev + 1);
+      }
+    },
+    onConnect: () => {
+      console.log('WebSocket connected - notifications enabled');
+    },
+    onDisconnect: () => {
+      console.log('WebSocket disconnected');
+    },
+  });
 
   // Client-side route protection
   useEffect(() => {
@@ -43,6 +95,19 @@ export default function TasksPage() {
     }
   };
 
+  /**
+   * Handle manual refresh with rotation animation
+   */
+  const handleRefresh = () => {
+    setIsRefreshing(true);
+    setRefreshTrigger((prev) => prev + 1);
+
+    // Reset animation after 600ms (rotation duration)
+    setTimeout(() => {
+      setIsRefreshing(false);
+    }, 600);
+  };
+
   // Show loading state until component is mounted and we can check auth
   if (!isMounted || !isAuthenticated()) {
     return (
@@ -60,19 +125,49 @@ export default function TasksPage() {
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
         {/* Page Header */}
         <div className="mb-8">
-          <h1 className="text-3xl font-bold text-gray-900 dark:text-white">
-            My Tasks
-          </h1>
-          <p className="mt-2 text-gray-600 dark:text-gray-400">
-            Manage your daily tasks and stay organized
-          </p>
+          <div className="flex items-center justify-between">
+            <div>
+              <h1 className="text-3xl font-bold text-gray-900 dark:text-white">
+                Your Tasks
+              </h1>
+              <p className="mt-2 text-gray-600 dark:text-gray-400">
+                Manage your tasks with AI-powered features
+              </p>
+            </div>
+            {/* Refresh Button */}
+            <button
+              onClick={handleRefresh}
+              className="flex items-center gap-2 px-4 py-2 bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors shadow-sm"
+              title="Refresh tasks"
+              disabled={isRefreshing}
+            >
+              <svg
+                className={`w-5 h-5 text-gray-600 dark:text-gray-400 transition-transform duration-600 ${
+                  isRefreshing ? 'animate-spin' : ''
+                }`}
+                fill="none"
+                stroke="currentColor"
+                viewBox="0 0 24 24"
+              >
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeWidth={2}
+                  d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"
+                />
+              </svg>
+              <span className="text-sm font-medium text-gray-700 dark:text-gray-300">
+                Refresh
+              </span>
+            </button>
+          </div>
         </div>
 
         {/* Main Content - Responsive Layout */}
         <div className="space-y-8">
           {/* Create Task Form */}
           <div className="w-full">
-            <CreateTaskForm onTaskCreated={handleTaskCreated} />
+            <TaskForm onTaskCreated={handleTaskCreated} />
           </div>
 
           {/* Task List */}

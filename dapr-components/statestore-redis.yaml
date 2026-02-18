@@ -1,0 +1,29 @@
+apiVersion: dapr.io/v1alpha1
+kind: Component
+metadata:
+  name: statestore-redis
+  namespace: default
+spec:
+  type: state.redis
+  version: v1
+  metadata:
+  # Local development (Redis in Kubernetes)
+  # For Minikube: use "todo-app-redis:6379" (Helm release name + service name)
+  - name: redisHost
+    value: "todo-app-redis:6379"
+  - name: redisPassword
+    value: ""
+  - name: actorStateStore
+    value: "true"
+  - name: keyPrefix
+    value: "todo-app"
+  # TTL configuration
+  - name: ttlInSeconds
+    value: "3600"
+  # Retry configuration
+  - name: maxRetries
+    value: "3"
+  - name: maxRetryBackoff
+    value: "2s"
+scopes:
+  - websocket-service

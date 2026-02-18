@@ -1,0 +1,373 @@
+version: '3.8'
+
+services:
+  # PostgreSQL Database
+  postgres:
+    image: postgres:15-alpine
+    container_name: phase5-postgres
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: todo
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - phase5-network
+
+  # Redis (for Dapr state store)
+  redis:
+    image: redis:7-alpine
+    container_name: phase5-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - phase5-network
+
+  # Redpanda (Kafka-compatible event streaming)
+  redpanda:
+    image: docker.redpanda.com/redpandadata/redpanda:v23.3.3
+    container_name: phase5-redpanda
+    command:
+      - redpanda
+      - start
+      - --smp
+      - '1'
+      - --reserve-memory
+      - 0M
+      - --overprovisioned
+      - --node-id
+      - '0'
+      - --kafka-addr
+      - PLAINTEXT://0.0.0.0:29092,OUTSIDE://0.0.0.0:9092
+      - --advertise-kafka-addr
+      - PLAINTEXT://redpanda:29092,OUTSIDE://localhost:9092
+    ports:
+      - "9092:9092"
+      - "29092:29092"
+    volumes:
+      - redpanda_data:/var/lib/redpanda/data
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health | grep -E 'Healthy:.+true' || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    networks:
+      - phase5-network
+
+  # Dapr Placement Service
+  dapr-placement:
+    image: "daprio/dapr:1.12.0"
+    container_name: phase5-dapr-placement
+    command: ["./placement", "-port", "50006"]
+    ports:
+      - "50006:50006"
+    networks:
+      - phase5-network
+
+  # Task Service
+  task-service:
+    build:
+      context: ./services/task-service
+      dockerfile: Dockerfile
+    container_name: phase5-task-service
+    environment:
+      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/todo
+      JWT_SECRET: ${JWT_SECRET:-wLFofcYCvjOsoacjo4R-EGDJplH0uHIGW3uoanwFlIE}
+      DAPR_HTTP_PORT: 3500
+      DAPR_GRPC_PORT: 50001
+    ports:
+      - "8001:8001"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      redpanda:
+        condition: service_healthy
+      dapr-placement:
+        condition: service_started
+    networks:
+      - phase5-network
+
+  task-service-dapr:
+    image: "daprio/daprd:1.12.0"
+    container_name: phase5-task-service-dapr
+    command: [
+      "./daprd",
+      "-app-id", "task-service",
+      "-app-port", "8001",
+      "-dapr-http-port", "3500",
+      "-dapr-grpc-port", "50001",
+      "-placement-host-address", "dapr-placement:50006",
+      "-components-path", "/components"
+    ]
+    volumes:
+      - ./dapr-components-docker:/components
+    depends_on:
+      - task-service
+    network_mode: "service:task-service"
+
+  # Chat API Service
+  chat-api:
+    build:
+      context: ./services/chat-api
+      dockerfile: Dockerfile
+    container_name: phase5-chat-api
+    environment:
+      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/todo
+      JWT_SECRET: ${JWT_SECRET:-wLFofcYCvjOsoacjo4R-EGDJplH0uHIGW3uoanwFlIE}
+      GROQ_API_KEY: ${GROQ_API_KEY}
+      DAPR_HTTP_PORT: 3501
+      DAPR_GRPC_PORT: 50002
+    ports:
+      - "8006:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      dapr-placement:
+        condition: service_started
+    networks:
+      - phase5-network
+
+  chat-api-dapr:
+    image: "daprio/daprd:1.12.0"
+    container_name: phase5-chat-api-dapr
+    command: [
+      "./daprd",
+      "-app-id", "chat-api",
+      "-app-port", "8000",
+      "-dapr-http-port", "3501",
+      "-dapr-grpc-port", "50002",
+      "-placement-host-address", "dapr-placement:50006",
+      "-components-path", "/components"
+    ]
+    volumes:
+      - ./dapr-components-docker:/components
+    depends_on:
+      - chat-api
+    network_mode: "service:chat-api"
+
+  # Recurring Service
+  recurring-service:
+    build:
+      context: ./services/recurring-service
+      dockerfile: Dockerfile
+    container_name: phase5-recurring-service
+    environment:
+      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/todo
+      JWT_SECRET: ${JWT_SECRET:-wLFofcYCvjOsoacjo4R-EGDJplH0uHIGW3uoanwFlIE}
+      DAPR_HTTP_PORT: 3502
+      DAPR_GRPC_PORT: 50003
+    ports:
+      - "8003:8003"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redpanda:
+        condition: service_healthy
+      dapr-placement:
+        condition: service_started
+    networks:
+      - phase5-network
+
+  recurring-service-dapr:
+    image: "daprio/daprd:1.12.0"
+    container_name: phase5-recurring-service-dapr
+    command: [
+      "./daprd",
+      "-app-id", "recurring-service",
+      "-app-port", "8003",
+      "-dapr-http-port", "3502",
+      "-dapr-grpc-port", "50003",
+      "-placement-host-address", "dapr-placement:50006",
+      "-components-path", "/components"
+    ]
+    volumes:
+      - ./dapr-components-docker:/components
+    depends_on:
+      - recurring-service
+    network_mode: "service:recurring-service"
+
+  # Notification Service
+  notification-service:
+    build:
+      context: ./services/notification-service
+      dockerfile: Dockerfile
+    container_name: phase5-notification-service
+    environment:
+      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/todo
+      JWT_SECRET: ${JWT_SECRET:-wLFofcYCvjOsoacjo4R-EGDJplH0uHIGW3uoanwFlIE}
+      DAPR_HTTP_PORT: 3503
+      DAPR_GRPC_PORT: 50004
+      # SMTP Configuration for Email Notifications
+      SMTP_HOST: ${SMTP_HOST:-smtp.gmail.com}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USERNAME: ${SMTP_USERNAME}
+      SMTP_PASSWORD: ${SMTP_PASSWORD}
+      FROM_EMAIL: ${FROM_EMAIL:-${SMTP_USERNAME}}
+      FROM_NAME: ${FROM_NAME:-Todo App Notifications}
+    ports:
+      - "8004:8004"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redpanda:
+        condition: service_healthy
+      dapr-placement:
+        condition: service_started
+    networks:
+      - phase5-network
+
+  notification-service-dapr:
+    image: "daprio/daprd:1.12.0"
+    container_name: phase5-notification-service-dapr
+    command: [
+      "./daprd",
+      "-app-id", "notification-service",
+      "-app-port", "8004",
+      "-dapr-http-port", "3503",
+      "-dapr-grpc-port", "50004",
+      "-placement-host-address", "dapr-placement:50006",
+      "-components-path", "/components"
+    ]
+    volumes:
+      - ./dapr-components-docker:/components
+    depends_on:
+      - notification-service
+    network_mode: "service:notification-service"
+
+  # Audit Service
+  audit-service:
+    build:
+      context: ./services/audit-service
+      dockerfile: Dockerfile
+    container_name: phase5-audit-service
+    environment:
+      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/todo
+      JWT_SECRET: ${JWT_SECRET:-wLFofcYCvjOsoacjo4R-EGDJplH0uHIGW3uoanwFlIE}
+      DAPR_HTTP_PORT: 3504
+      DAPR_GRPC_PORT: 50005
+    ports:
+      - "8002:8002"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redpanda:
+        condition: service_healthy
+      dapr-placement:
+        condition: service_started
+    networks:
+      - phase5-network
+
+  audit-service-dapr:
+    image: "daprio/daprd:1.12.0"
+    container_name: phase5-audit-service-dapr
+    command: [
+      "./daprd",
+      "-app-id", "audit-service",
+      "-app-port", "8002",
+      "-dapr-http-port", "3504",
+      "-dapr-grpc-port", "50005",
+      "-placement-host-address", "dapr-placement:50006",
+      "-components-path", "/components"
+    ]
+    volumes:
+      - ./dapr-components-docker:/components
+    depends_on:
+      - audit-service
+    network_mode: "service:audit-service"
+
+  # WebSocket Service
+  websocket-service:
+    build:
+      context: ./services/websocket-service
+      dockerfile: Dockerfile
+    container_name: phase5-websocket-service
+    environment:
+      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/todo
+      JWT_SECRET: ${JWT_SECRET:-wLFofcYCvjOsoacjo4R-EGDJplH0uHIGW3uoanwFlIE}
+      DAPR_HTTP_PORT: 3505
+      DAPR_GRPC_PORT: 50006
+    ports:
+      - "8005:8005"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      redpanda:
+        condition: service_healthy
+      dapr-placement:
+        condition: service_started
+    networks:
+      - phase5-network
+
+  websocket-service-dapr:
+    image: "daprio/daprd:1.12.0"
+    container_name: phase5-websocket-service-dapr
+    command: [
+      "./daprd",
+      "-app-id", "websocket-service",
+      "-app-port", "8005",
+      "-dapr-http-port", "3505",
+      "-dapr-grpc-port", "50006",
+      "-placement-host-address", "dapr-placement:50006",
+      "-components-path", "/components"
+    ]
+    volumes:
+      - ./dapr-components-docker:/components
+    depends_on:
+      - websocket-service
+    network_mode: "service:websocket-service"
+
+  # Frontend
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: http://localhost:8001
+        NEXT_PUBLIC_CHAT_API_URL: http://localhost:8006
+        NEXT_PUBLIC_JWT_SECRET: ${JWT_SECRET:-wLFofcYCvjOsoacjo4R-EGDJplH0uHIGW3uoanwFlIE}
+    container_name: phase5-frontend
+    environment:
+      NEXT_PUBLIC_API_URL: http://localhost:8001
+      NEXT_PUBLIC_CHAT_API_URL: http://localhost:8006
+      NEXT_PUBLIC_JWT_SECRET: ${JWT_SECRET:-wLFofcYCvjOsoacjo4R-EGDJplH0uHIGW3uoanwFlIE}
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:-7w0fXuAiEF3Ewg5qzVyu-Z0_WXm9EmutInGbZdPVvf4}
+      NODE_ENV: production
+    ports:
+      - "3000:3000"
+    depends_on:
+      - task-service
+      - chat-api
+      - websocket-service
+    networks:
+      - phase5-network
+
+volumes:
+  postgres_data:
+    driver: local
+  redis_data:
+    driver: local
+  redpanda_data:
+    driver: local
+
+networks:
+  phase5-network:
+    driver: bridge

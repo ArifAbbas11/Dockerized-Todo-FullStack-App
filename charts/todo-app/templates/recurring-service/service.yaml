@@ -1,0 +1,16 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "todo-app.fullname" . }}-recurring-service
+  labels:
+    app: recurring-service
+    {{- include "todo-app.labels" . | nindent 4 }}
+spec:
+  type: {{ .Values.recurringService.service.type }}
+  ports:
+  - port: {{ .Values.recurringService.service.port }}
+    targetPort: {{ .Values.recurringService.service.targetPort }}
+    protocol: TCP
+    name: http
+  selector:
+    app: recurring-service

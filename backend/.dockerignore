@@ -1,42 +1,32 @@
-# Python
-__pycache__/
-*.py[cod]
-*$py.class
-*.so
+__pycache__
+*.pyc
+*.pyo
+*.pyd
 .Python
-
-# Virtual environments
-venv/
 env/
-ENV/
-.venv
-
-# Environment variables
+venv/
+.venv/
+pip-log.txt
+pip-delete-this-directory.txt
+.tox/
+.coverage
+.coverage.*
+.cache
+nosetests.xml
+coverage.xml
+*.cover
+*.log
+.git
+.gitignore
+.mypy_cache
+.pytest_cache
+.hypothesis
 .env
 .env.local
-.env.example
-
-# Testing
-.pytest_cache/
-.coverage
-htmlcov/
-*.log
-
-# IDEs
-.vscode/
-.idea/
-*.swp
-*.swo
-
-# Database
 *.db
 *.sqlite
-*.sqlite3
-
-# Documentation
-AUTHENTICATION_IMPLEMENTATION.md
-TEST_RESULTS.md
-
-# Git
-.git/
-.gitignore
+.DS_Store
+README.md
+tests/
+.vscode
+.idea

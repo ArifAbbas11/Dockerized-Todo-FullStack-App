@@ -17,7 +17,8 @@ import type {
   ChatMessageResponse,
 } from './types';
 
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8001';
+const CHAT_API_BASE_URL = process.env.NEXT_PUBLIC_CHAT_API_URL || 'http://localhost:8006';
 
 /**
  * Custom error class for API errors
@@ -181,14 +182,14 @@ export const tasksApi = {
    * Get all tasks for the authenticated user
    */
   getTasks: async (): Promise<TaskListResponse> => {
-    return apiFetch<TaskListResponse>('/tasks');
+    return apiFetch<TaskListResponse>('/tasks/');
   },
 
   /**
    * Create a new task
    */
   createTask: async (data: CreateTaskRequest): Promise<TaskResponse> => {
-    return apiFetch<TaskResponse>('/tasks', {
+    return apiFetch<TaskResponse>('/tasks/', {
       method: 'POST',
       body: JSON.stringify(data),
     });
@@ -199,7 +200,7 @@ export const tasksApi = {
    */
   updateTask: async (id: string, data: UpdateTaskRequest): Promise<TaskResponse> => {
     return apiFetch<TaskResponse>(`/tasks/${id}`, {
-      method: 'PUT',
+      method: 'PATCH',
       body: JSON.stringify(data),
     });
   },
@@ -231,9 +232,64 @@ export const chatApi = {
    * Send a chat message to the AI assistant
    */
   sendMessage: async (data: ChatMessageRequest): Promise<ChatMessageResponse> => {
-    return apiFetch<ChatMessageResponse>('/api/chat', {
-      method: 'POST',
-      body: JSON.stringify(data),
-    });
+    const url = `${CHAT_API_BASE_URL}/api/chat`;
+
+    const headers = {
+      'Content-Type': 'application/json',
+      ...getAuthHeader(),
+    };
+
+    try {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(data),
+      });
+
+      let responseData: any;
+      const contentType = response.headers.get('content-type');
+
+      if (contentType && contentType.includes('application/json')) {
+        const text = await response.text();
+        responseData = text ? JSON.parse(text) : {};
+      } else {
+        responseData = await response.text();
+      }
+
+      if (!response.ok) {
+        const errorMessage =
+          responseData?.error?.message ||
+          responseData?.detail?.message ||
+          (typeof responseData?.detail === 'string' ? responseData?.detail : null) ||
+          'An error occurred';
+
+        throw new ApiError(
+          errorMessage,
+          response.status,
+          responseData?.error?.code || 'UNKNOWN_ERROR',
+          responseData?.error?.details || {}
+        );
+      }
+
+      return responseData as ChatMessageResponse;
+    } catch (error) {
+      if (error instanceof ApiError) {
+        throw error;
+      }
+
+      if (error instanceof TypeError) {
+        throw new ApiError(
+          'Network error. Please check your connection.',
+          0,
+          'NETWORK_ERROR'
+        );
+      }
+
+      throw new ApiError(
+        error instanceof Error ? error.message : 'An unexpected error occurred',
+        500,
+        'UNEXPECTED_ERROR'
+      );
+    }
   },
 };

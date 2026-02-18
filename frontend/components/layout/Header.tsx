@@ -5,57 +5,26 @@
  */
 
 import { useRouter, usePathname } from 'next/navigation';
-import { useEffect, useState } from 'react';
-import { getAuthUser, clearAuth, isAuthenticated } from '@/lib/auth';
-import type { AuthUser } from '@/lib/auth';
+import { useAuth } from '@/components/auth/AuthProvider';
 import ThemeToggle from './ThemeToggle';
 
 export default function Header() {
   const router = useRouter();
   const pathname = usePathname();
-  const [user, setUser] = useState<AuthUser | null>(null);
-  const [mounted, setMounted] = useState(false);
-
-  // Check authentication status on mount
-  useEffect(() => {
-    setMounted(true);
-    if (isAuthenticated()) {
-      setUser(getAuthUser());
-    }
-  }, []);
-
-  // Listen for authentication changes (login/logout)
-  useEffect(() => {
-    const handleAuthChange = () => {
-      if (isAuthenticated()) {
-        setUser(getAuthUser());
-      } else {
-        setUser(null);
-      }
-    };
-
-    window.addEventListener('authStateChanged', handleAuthChange);
-
-    return () => {
-      window.removeEventListener('authStateChanged', handleAuthChange);
-    };
-  }, []);
+  const { user, logout, isLoading } = useAuth();
 
   // Handle sign out
   const handleSignOut = () => {
-    clearAuth();
-    // Trigger auth state change event
-    window.dispatchEvent(new CustomEvent('authStateChanged'));
-    router.push('/signin');
+    logout();
   };
 
-  // Don't render on auth pages or before mounting (to avoid hydration mismatch)
-  if (!mounted || pathname === '/signin' || pathname === '/signup') {
+  // Don't render on auth pages
+  if (pathname === '/signin' || pathname === '/signup') {
     return null;
   }
 
-  // Don't render if not authenticated
-  if (!user) {
+  // Don't render if not authenticated or still loading
+  if (isLoading || !user) {
     return null;
   }
 

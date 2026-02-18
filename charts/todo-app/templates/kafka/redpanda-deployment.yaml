@@ -1,0 +1,58 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "todo-app.fullname" . }}-redpanda
+  labels:
+    app: redpanda
+    {{- include "todo-app.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: redpanda
+  template:
+    metadata:
+      labels:
+        app: redpanda
+    spec:
+      containers:
+      - name: redpanda
+        image: docker.redpanda.com/redpandadata/redpanda:v23.3.3
+        command:
+          - /usr/bin/rpk
+          - redpanda
+          - start
+          - --smp=1
+          - --memory=1G
+          - --reserve-memory=0M
+          - --overprovisioned
+          - --node-id=0
+          - --check=false
+          - --kafka-addr=PLAINTEXT://0.0.0.0:9092
+          - --advertise-kafka-addr=PLAINTEXT://{{ include "todo-app.fullname" . }}-redpanda:9092
+        ports:
+        - containerPort: 9092
+          name: kafka
+        - containerPort: 8081
+          name: admin
+        - containerPort: 8082
+          name: proxy
+        resources:
+          limits:
+            cpu: 500m
+            memory: 1Gi
+          requests:
+            cpu: 200m
+            memory: 512Mi
+        livenessProbe:
+          httpGet:
+            path: /v1/status/ready
+            port: 9644
+          initialDelaySeconds: 30
+          periodSeconds: 10
+        readinessProbe:
+          httpGet:
+            path: /v1/status/ready
+            port: 9644
+          initialDelaySeconds: 10
+          periodSeconds: 5
